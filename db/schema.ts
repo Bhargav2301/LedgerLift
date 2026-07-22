@@ -70,6 +70,9 @@ export const conversions = sqliteTable("conversions", {
   scannedPages: integer("scanned_pages").notNull().default(0),
   exportedAt: text("exported_at"),
   reviewedAt: text("reviewed_at"),
+  exportedBy: text("exported_by").notNull().default(""),
+  reviewedBy: text("reviewed_by").notNull().default(""),
+  summaryNote: text("summary_note").notNull().default(""),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [

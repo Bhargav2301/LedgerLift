@@ -36,7 +36,7 @@ export async function POST(request:Request){
       sourceFileName:String(payload.sourceFileName||`${name}.pdf`),fingerprint,bank:String(payload.bank||"Bank pending detection"),
       period:String(payload.period||"Detected during extraction"),pages:Number(payload.pages)||0,confidence:Number(payload.confidence)||0,
       status,lifecycle,rowsJson:JSON.stringify(payload.rows||[]),warningsJson:JSON.stringify(payload.warnings||[]),
-      scannedPages:Number(payload.scannedPages)||0,
+      scannedPages:Number(payload.scannedPages)||0,exportedBy:String(payload.exportedBy||"").trim().slice(0,160),reviewedBy:String(payload.reviewedBy||"").trim().slice(0,160),summaryNote:String(payload.summaryNote||"").trim().slice(0,300),
     });
   }catch(error){
     if(/unique|constraint/i.test(String(error)))return Response.json({error:"This PDF already exists in the workspace"},{status:409});
@@ -55,8 +55,12 @@ export async function PATCH(request:Request){
   const ids=Array.isArray(payload.ids)?payload.ids.map(String):payload.id?[String(payload.id)]:[];
   if(!ids.length)return Response.json({error:"At least one conversion id is required"},{status:400});
   const updates:Record<string,unknown>={updatedAt:sql`CURRENT_TIMESTAMP`};
+  if(payload.name!==undefined){const name=String(payload.name).trim().slice(0,180);if(!name)return Response.json({error:"Statement name is required"},{status:400});updates.name=name;}
   if(payload.bank!==undefined)updates.bank=String(payload.bank);
   if(payload.period!==undefined)updates.period=String(payload.period);
+  if(payload.exportedBy!==undefined)updates.exportedBy=String(payload.exportedBy).trim().slice(0,160);
+  if(payload.reviewedBy!==undefined)updates.reviewedBy=String(payload.reviewedBy).trim().slice(0,160);
+  if(payload.summaryNote!==undefined)updates.summaryNote=String(payload.summaryNote).trim().slice(0,300);
   if(payload.pages!==undefined)updates.pages=Number(payload.pages)||0;
   if(payload.confidence!==undefined)updates.confidence=Number(payload.confidence)||0;
   if(payload.scannedPages!==undefined)updates.scannedPages=Number(payload.scannedPages)||0;

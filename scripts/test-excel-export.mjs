@@ -20,7 +20,7 @@ const rows=Array.from({length:176},(_,index)=>{
   const balance=seed.balance+cycle*1250;
   return {...seed,page:Math.floor(index/18)+1,ref:`${seed.ref}-${String(index+1).padStart(3,"0")}`,balance};
 });
-const bytes=buildExcelWorkbook([{name:"Sample Current Account",bank:"YES Bank",period:"01 Apr–30 Jun 2024",pages:10,rows,scannedPages:0}]);
+const bytes=buildExcelWorkbook([{name:"Sample Current Account",bank:"YES Bank",period:"01 Apr–30 Jun 2024",pages:10,rows,scannedPages:0}],{exportedBy:"Export Operator",reviewedBy:"Review Manager",exportFooter:"Verified in LedgerLift"});
 await fs.writeFile(output,bytes);
 const archive=unzipSync(bytes);
 const transactionXml=strFromU8(archive["xl/worksheets/sheet2.xml"]);
@@ -54,6 +54,8 @@ assert.equal((transactionXml.match(/<c r="P\d+"[^>]*><f>/g)||[]).length,rows.len
 assert.doesNotMatch(transactionXml,/<c r="[FG]\d+"[^>]*t="inlineStr"><is><t\/?><\/is><\/c>/,"Blank debit and credit cells must be genuinely blank numeric cells");
 assert.match(summaryXml,/<c r="C18"[^>]*><f>C16-C17<\/f>/,"Summary must visibly reconcile extracted and calculated closing balances");
 assert.match(summaryXml,/<c r="C25"[^>]*><f>IFERROR\(TEXT\(MIN\(&apos;Transactions&apos;!\$C\$3:/,"Summary period must reference transaction dates");
+assert.match(summaryXml,/<c r="C29"[^>]*><is><t>Export Operator<\/t><\/is><\/c>/,"Summary must include the editable exporter credit");
+assert.match(summaryXml,/<c r="C30"[^>]*><is><t>Review Manager<\/t><\/is><\/c>/,"Summary must include the editable reviewer credit");
 assert.match(monthlyXml,/<c r="C3"[^>]*><f>SUMIF\(&apos;Transactions&apos;!\$M\$3:/,"Monthly totals must reference transaction formulas");
 assert.match(topTransactionsXml,/<c r="B4"[^>]*><f>IFERROR\(INDEX\(&apos;Transactions&apos;!\$C\$3:/,"Top transactions must remain linked to editable transaction rows");
 assert.match(monthlyChartXml,/<c:f>'Monthly Analysis'!\$C\$3:/,"Credit chart series must reference formula-backed monthly cells");

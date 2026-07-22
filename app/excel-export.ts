@@ -7,7 +7,7 @@ export type ExcelTransaction = {
 export type ExcelJob = {
   name:string; bank:string; period:string; pages:number; rows:ExcelTransaction[]; scannedPages?:number;
 };
-export type ExcelIdentity = { companyName?:string; legalName?:string; gstin?:string; exportFooter?:string };
+export type ExcelIdentity = { companyName?:string; legalName?:string; gstin?:string; exportFooter?:string; exportedBy?:string; reviewedBy?:string };
 
 type PreparedRow = ExcelTransaction & {
   statement:string; dateValue:Date|null; dateSerial:number|null; month:string; opening:number; closing:number;
@@ -104,7 +104,7 @@ function summarySheet(jobs:ExcelJob[],rows:PreparedRow[],identity:ExcelIdentity=
     rowXml(1,textCell("B1","BANK STATEMENT — PDF TO EXCEL",1),24),rowXml(2,textCell("B2",title,2),20),rowXml(3,textCell("B3",`${banks} — Prepared for ${identityLine}`,3),18),
     rowXml(5,textCell("B5","  Account Details",4),18),rowXml(6,textCell("B6","Statements",5)+numberCell("C6",jobs.length,30)),
     rowXml(7,textCell("B7","Bank",6)+textCell("C7",banks,6)),rowXml(8,textCell("B8","Export Scope",5)+textCell("C8",jobs.map(job=>job.name).join("; "),5),28),
-    rowXml(9,textCell("B9","Generated On",6)+textCell("C9",new Date().toLocaleDateString("en-GB"),6)),
+    rowXml(9,textCell("B9","Generated On",6)+textCell("C9",new Date().toLocaleDateString("en-GB"),6)),rowXml(10,textCell("B10","Declared Period",5)+textCell("C10",jobs.map(job=>job.period).join("; "),5)),
     rowXml(11,textCell("B11","  Financial Summary",4),18),
     rowXml(12,textCell("B12","Opening Balance (₹)",5)+formulaCell("C12",`SUM('Transactions'!$N$3:$N$${last})`,opening,7)),
     rowXml(13,textCell("B13","Total Credits (₹)",6)+formulaCell("C13",`SUM('Transactions'!$G$3:$G$${last})`,totalCredits,31)),
@@ -118,9 +118,10 @@ function summarySheet(jobs:ExcelJob[],rows:PreparedRow[],identity:ExcelIdentity=
     rowXml(23,textCell("B23","Credit Transactions",5)+formulaCell("C23",`COUNTIF('Transactions'!$L$3:$L$${last},\"CR\")`,credits,29)),
     rowXml(24,textCell("B24","Debit Transactions",6)+formulaCell("C24",`COUNTIF('Transactions'!$L$3:$L$${last},\"DR\")`,debits,30)),
     rowXml(25,textCell("B25","Statement Period",5)+formulaTextCell("C25",`IFERROR(TEXT(MIN('Transactions'!$C$3:$C$${last}),"dd-mm-yyyy")&" → "&TEXT(MAX('Transactions'!$C$3:$C$${last}),"dd-mm-yyyy"),"Not detected")`,period,5)),rowXml(26,textCell("B26","Pages Processed",6)+textCell("C26",`${pages-scanned} / ${pages}`,6)),
-    rowXml(28,textCell("B28",`⚠  ${identity.exportFooter?`${identity.exportFooter} · `:""}Extracted balances are preserved from the PDF; calculated balances and differences are verification aids`,10),18)
+    rowXml(28,textCell("B28","  Workbook Credits",4),18),rowXml(29,textCell("B29","Exported By",5)+textCell("C29",identity.exportedBy||"LedgerLift user",5)),rowXml(30,textCell("B30","Reviewed By",6)+textCell("C30",identity.reviewedBy||"Not specified",6)),
+    rowXml(32,textCell("B32",`⚠  ${identity.exportFooter?`${identity.exportFooter} · `:""}Extracted balances are preserved from the PDF; calculated balances and differences are verification aids`,10),18)
   ].join("");
-  return `${XML_HEADER}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><tabColor rgb="FF01696F"/></sheetPr><dimension ref="B1:C28"/><sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="3" customWidth="1"/><col min="2" max="2" width="31" customWidth="1"/><col min="3" max="3" width="54" customWidth="1"/></cols><sheetData>${rowsXml}</sheetData><mergeCells count="6"><mergeCell ref="B1:C1"/><mergeCell ref="B2:C2"/><mergeCell ref="B3:C3"/><mergeCell ref="B5:C5"/><mergeCell ref="B11:C11"/><mergeCell ref="B21:C21"/></mergeCells><pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.2" footer="0.2"/></worksheet>`;
+  return `${XML_HEADER}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><tabColor rgb="FF01696F"/></sheetPr><dimension ref="B1:C32"/><sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="3" customWidth="1"/><col min="2" max="2" width="31" customWidth="1"/><col min="3" max="3" width="54" customWidth="1"/></cols><sheetData>${rowsXml}</sheetData><mergeCells count="7"><mergeCell ref="B1:C1"/><mergeCell ref="B2:C2"/><mergeCell ref="B3:C3"/><mergeCell ref="B5:C5"/><mergeCell ref="B11:C11"/><mergeCell ref="B21:C21"/><mergeCell ref="B28:C28"/></mergeCells><pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.2" footer="0.2"/></worksheet>`;
 }
 
 function transactionsSheet(rows:PreparedRow[]){
