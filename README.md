@@ -2,13 +2,15 @@
 
 LedgerLift is an invite-only bank-statement PDF-to-Excel workspace for CA firms. It combines persistent conversion history, role and workspace isolation, review-first extraction, formula-linked Excel workbooks, export history, settings, audit evidence, retention controls, and deployment operations.
 
+Configure the first administrator with `LEDGERLIFT_BOOTSTRAP_ADMIN_EMAIL` and, optionally, set `LEDGERLIFT_BOOTSTRAP_WORKSPACE_NAME`. No real user or firm identity is committed to this repository.
+
 ## Production controls
 
 - `/api/health` provides a no-data uptime probe with environment and release identity.
 - Structured JSON events cover authentication, history, conversion persistence, settings, exports, backups, and abuse controls.
 - Durable D1-backed rate limits protect public invitations and high-impact write workflows.
 - Administrators can download checksum-backed recovery snapshots from Operations.
-- `npm run release:gate -- <sample-folder> [bob-statement]` runs the deployment regression gate.
+- `npm run release:gate -- <sample-folder> [bob-statement]` runs the deployment regression gate. Keep exact corpus expectations in private JSON manifests supplied through `SAMPLE_CORPUS_MANIFEST`, `NEW_SAMPLE_MANIFEST`, and `BOB_EXPECTATIONS`; customer-derived fixtures and measurements must not be committed.
 - [Deployment and recovery runbook](docs/DEPLOYMENT_RUNBOOK.md)
 - [Release checklist](docs/RELEASE_CHECKLIST.md)
 

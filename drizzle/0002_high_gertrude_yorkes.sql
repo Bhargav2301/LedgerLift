@@ -1,0 +1,1 @@
+ALTER TABLE `export_events` ADD `workbook_base64` text DEFAULT '' NOT NULL;
