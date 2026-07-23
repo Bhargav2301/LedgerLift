@@ -82,6 +82,27 @@ export const conversions = sqliteTable("conversions", {
   index("conversions_lifecycle_idx").on(table.workspaceId, table.lifecycle),
 ]);
 
+export const pdfDocuments = sqliteTable("pdf_documents", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull().references(() => workspaces.id),
+  ownerUserId: text("owner_user_id").notNull().references(() => users.id),
+  name: text("name").notNull(),
+  sourceFileName: text("source_file_name").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+  pages: integer("pages").notNull().default(0),
+  nativePages: integer("native_pages").notNull().default(0),
+  scannedPages: integer("scanned_pages").notNull().default(0),
+  status: text("status", { enum: ["Ready", "Needs review", "Failed"] }).notNull().default("Ready"),
+  tablesJson: text("tables_json").notNull().default("[]"),
+  warningsJson: text("warnings_json").notNull().default("[]"),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  uniqueIndex("pdf_documents_workspace_fingerprint_unique").on(table.workspaceId, table.fingerprint),
+  index("pdf_documents_workspace_updated_idx").on(table.workspaceId, table.updatedAt),
+  index("pdf_documents_owner_idx").on(table.ownerUserId),
+]);
+
 export const exportEvents = sqliteTable("export_events", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull().references(() => workspaces.id),
@@ -109,3 +130,4 @@ export const rateLimitBuckets = sqliteTable("rate_limit_buckets", {
 export type DirectoryUser = typeof users.$inferSelect;
 export type Workspace = typeof workspaces.$inferSelect;
 export type Conversion = typeof conversions.$inferSelect;
+export type PdfDocument = typeof pdfDocuments.$inferSelect;

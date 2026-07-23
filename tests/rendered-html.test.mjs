@@ -31,13 +31,19 @@ test("anonymous product guide visitors return to the guide after sign-in",async(
   assert.equal(response.headers.get("location"),"http://localhost/signin-with-chatgpt?return_to=%2Fhelp");
 });
 
+test("anonymous PDF tools visitors return to the protected workbench after sign-in",async()=>{
+  const response=await worker.fetch(new Request("http://localhost/pdf-tools",{headers:{accept:"text/html"}}),env,ctx);
+  assert.equal(response.status,307);
+  assert.equal(response.headers.get("location"),"http://localhost/signin-with-chatgpt?return_to=%2Fpdf-tools");
+});
+
 test("admin directory API rejects anonymous access",async()=>{
   const response=await worker.fetch(new Request("http://localhost/api/admin/users"),env,ctx);
   assert.equal(response.status,401);
   assert.deepEqual(await response.json(),{error:"Authentication required"});
 });
 
-for(const path of ["/api/conversions","/api/exports","/api/exports/export-id","/api/settings","/api/admin/operations","/api/admin/backups"]){
+for(const path of ["/api/conversions","/api/exports","/api/exports/export-id","/api/pdf-documents","/api/settings","/api/admin/operations","/api/admin/backups","/api/admin/workspaces"]){
   test(`${path} rejects anonymous access`,async()=>{
     const response=await worker.fetch(new Request(`http://localhost${path}`),env,ctx);
     assert.equal(response.status,401);

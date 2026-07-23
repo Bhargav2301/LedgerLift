@@ -1,17 +1,9 @@
 import { desc, eq, sql } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { auditEvents, users, workspaces } from "../../../../db/schema";
-import { getChatGPTUser } from "../../../chatgpt-auth";
-import { bootstrapOrFindMember, isDirectoryRole } from "../../../directory";
+import { isDirectoryRole } from "../../../directory";
 import { enforceRateLimit, operationalLog } from "../../../production-controls";
-
-async function adminSession(){
-  const identity=await getChatGPTUser();
-  if(!identity) return {error:Response.json({error:"Authentication required"},{status:401})};
-  const member=await bootstrapOrFindMember(identity);
-  if(!member||member.status!=="active"||member.role!=="admin") return {error:Response.json({error:"Administrator access required"},{status:403})};
-  return {identity,member};
-}
+import { adminSession } from "../admin-session";
 
 export async function GET(){
   const session=await adminSession(); if("error" in session)return session.error;

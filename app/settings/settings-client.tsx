@@ -9,6 +9,11 @@ type Company={name:string;legalName:string;address:string;city:string;state:stri
 
 const blankCompany:Company={name:"",legalName:"",address:"",city:"",state:"",postalCode:"",phone:"",website:"",gstin:"",exportFooter:"Prepared with LedgerLift",retentionDays:365};
 const initials=(value:string)=>value.split(/\s+/).slice(0,2).map(part=>part[0]).join("").toUpperCase();
+function announceSettingsUpdate(section:"profile"|"company"){
+  const detail={section,updatedAt:Date.now()};
+  if("BroadcastChannel" in window){const channel=new BroadcastChannel("ledgerlift-settings");channel.postMessage(detail);channel.close();}
+  window.localStorage.setItem("ledgerlift:settings-updated",JSON.stringify(detail));
+}
 
 export default function SettingsClient({currentUser}:{currentUser:CurrentUser}){
   const [profile,setProfile]=useState<Profile>({name:currentUser.name,email:currentUser.email,designation:"",phone:"",role:currentUser.role});
@@ -24,6 +29,7 @@ export default function SettingsClient({currentUser}:{currentUser:CurrentUser}){
       if(!response.ok)throw new Error(payload.error||"Could not save settings");
       if(section==="profile"&&payload.profile)setProfile(payload.profile);
       if(section==="company"&&payload.company)setCompany({...blankCompany,...payload.company});
+      announceSettingsUpdate(section);
       setNotice(section==="profile"?"Personal details saved and synced to the admin directory":"Company and export defaults saved across the workspace");
     }catch(reason){
       const timedOut=reason instanceof DOMException&&reason.name==="AbortError";
