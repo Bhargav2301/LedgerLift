@@ -122,6 +122,7 @@ export default function WorkspaceApp({currentUser}:{currentUser:WorkspaceUser}){
 
   useEffect(()=>{
     let activeRequest=true;
+    const refreshSettings=()=>fetch("/api/settings",{cache:"no-store"}).then(async response=>({response,payload:await response.json()})).then(({response,payload})=>{if(activeRequest&&response.ok)setCompany(payload.company||{name:currentUser.workspaceName});}).catch(()=>undefined);
     Promise.all([fetch("/api/conversions",{cache:"no-store"}),fetch("/api/exports",{cache:"no-store"}),fetch("/api/settings",{cache:"no-store"})]).then(async responses=>Promise.all(responses.map(async response=>({response,payload:await response.json()})))).then(([conversionResult,exportResult,settingsResult])=>{
       if(!activeRequest)return;
       if(conversionResult.response.ok){const restored=(conversionResult.payload.conversions||[]).map((item:Job&{updatedAt?:string})=>({...item,updated:relativeDate(item.updatedAt),selected:false,sourceBytes:undefined}));setJobs(restored);fingerprintsRef.current=new Set(restored.map((item:Job)=>item.fingerprint).filter(Boolean) as string[]);}
@@ -129,7 +130,11 @@ export default function WorkspaceApp({currentUser}:{currentUser:WorkspaceUser}){
       if(exportResult.response.ok)setExports(exportResult.payload.exports||[]);
       if(settingsResult.response.ok)setCompany(settingsResult.payload.company||{name:currentUser.workspaceName});
     }).catch(()=>flash("Saved history is temporarily unavailable")).finally(()=>{if(activeRequest)setHistoryLoading(false)});
-    return()=>{activeRequest=false};
+    const channel="BroadcastChannel" in window?new BroadcastChannel("ledgerlift-settings"):null;
+    channel?.addEventListener("message",refreshSettings);
+    const storage=(event:StorageEvent)=>{if(event.key==="ledgerlift:settings-updated")void refreshSettings();};
+    window.addEventListener("storage",storage);
+    return()=>{activeRequest=false;channel?.close();window.removeEventListener("storage",storage)};
   },[currentUser.workspaceName]);
 
   function flash(message:string){setToast(message);window.setTimeout(()=>setToast(""),2800);}
@@ -243,6 +248,7 @@ export default function WorkspaceApp({currentUser}:{currentUser:WorkspaceUser}){
         <button className={`nav-item ${section==="workspace"?"active":""}`} onClick={()=>{setSection("workspace");window.scrollTo({top:0,behavior:"smooth"})}}><Icon name="grid"/>Workspace</button>
         <button className="nav-item" onClick={()=>{setSection("workspace");window.setTimeout(()=>document.getElementById("statements")?.scrollIntoView({behavior:"smooth"}),0)}}><Icon name="file"/>Statements <span className="nav-count">{activeJobs.length}</span></button>
         <button className={`nav-item ${section==="exports"?"active":""}`} onClick={()=>setSection("exports")}><Icon name="export"/>Exports <span className="nav-count">{exports.length}</span></button>
+        <Link className="nav-item" href="/pdf-tools"><Icon name="file"/>PDF tools</Link>
         <button className="nav-item" onClick={()=>flash("Mapping templates arrive in Phase 2")}><Icon name="shield"/>Mapping rules</button>
         {currentUser.role==="admin"?<button className="nav-item" onClick={()=>{window.location.href="/admin"}}><Icon name="users"/>Admin</button>:null}
         <Link className="nav-item" href="/settings"><Icon name="settings"/>Settings</Link>
