@@ -3,6 +3,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { PDFDocument } from "pdf-lib";
 import { buildGeneralPdfWorkbook } from "../app/general-excel-export.ts";
 import { extractGeneralPdfPage } from "../app/general-pdf-extractor.ts";
+import { validExtractedTables } from "../app/general-pdf-validation.ts";
 import { saveEditedPdf } from "../app/pdf-editor.ts";
 
 const chunk=(text,x,y,width=Math.max(18,text.length*6))=>({text,x,y,width});
@@ -14,6 +15,10 @@ const extracted=extractGeneralPdfPage([
 assert.equal(extracted.tables.length,1);
 assert.deepEqual(extracted.tables[0].columns,["Invoice","Amount"]);
 assert.deepEqual(extracted.tables[0].rows,[["Consulting","12500.00"],["Filing","2500.00"]]);
+assert.equal(validExtractedTables(extracted.tables),true);
+assert.equal(validExtractedTables([{columns:["Invoice"],rows:[{"0":"Consulting"}]}]),false);
+assert.equal(validExtractedTables([{columns:["Invoice"],rows:[[12500]]}]),false);
+assert.equal(validExtractedTables([{columns:[12500],rows:[["Consulting"]]}]),false);
 
 const workbook=buildGeneralPdfWorkbook("Client invoice",extracted.tables),archive=unzipSync(workbook);
 const sheet=strFromU8(archive["xl/worksheets/sheet1.xml"]),workbookXml=strFromU8(archive["xl/workbook.xml"]);
