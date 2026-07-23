@@ -3,21 +3,11 @@ import { getDb } from "../../../db";
 import { auditEvents, pdfDocuments } from "../../../db/schema";
 import { memberSession } from "../member-session";
 import { enforceRateLimit, operationalLog, rejectOversizedRequest } from "../../production-controls";
+import { validExtractedTables } from "../../general-pdf-validation";
 
 const allowedStatuses=new Set(["Ready","Needs review","Failed"]);
 function safeJson(value:string){try{return JSON.parse(value);}catch{return [];}}
 function serialize(row:typeof pdfDocuments.$inferSelect){return {...row,tables:safeJson(row.tablesJson),warnings:safeJson(row.warningsJson),tablesJson:undefined,warningsJson:undefined};}
-function validTables(value:unknown){
-  if(!Array.isArray(value)||value.length>200)return false;
-  let rows=0;
-  for(const table of value){
-    if(!table||typeof table!=="object")return false;
-    const item=table as {columns?:unknown;rows?:unknown};
-    if(!Array.isArray(item.columns)||item.columns.length>50||!Array.isArray(item.rows))return false;
-    rows+=item.rows.length;if(rows>20_000)return false;
-  }
-  return true;
-}
 
 export async function GET(){
   const session=await memberSession();if("error" in session)return session.error;
@@ -32,7 +22,7 @@ export async function POST(request:Request){
   const rate=await enforceRateLimit(request,"pdf_document.create",session.member.id,30,600);if(rate instanceof Response)return rate;
   const payload=await request.json() as Record<string,unknown>;
   const id=String(payload.id||""),name=String(payload.name||"").trim().slice(0,180),fingerprint=String(payload.fingerprint||"");
-  if(!id||!name||!fingerprint||!validTables(payload.tables))return Response.json({error:"Document id, name, fingerprint, and valid extracted tables are required"},{status:400});
+  if(!id||!name||!fingerprint||!validExtractedTables(payload.tables))return Response.json({error:"Document id, name, fingerprint, and valid extracted tables are required"},{status:400});
   const status=allowedStatuses.has(String(payload.status))?String(payload.status) as "Ready"|"Needs review"|"Failed":"Needs review";
   const db=await getDb();
   try{
@@ -57,7 +47,7 @@ export async function PATCH(request:Request){
   if(!id)return Response.json({error:"Document id is required"},{status:400});
   const updates:Record<string,unknown>={updatedAt:sql`CURRENT_TIMESTAMP`};
   if(payload.name!==undefined){const name=String(payload.name).trim().slice(0,180);if(!name)return Response.json({error:"Document name is required"},{status:400});updates.name=name;}
-  if(payload.tables!==undefined){if(!validTables(payload.tables))return Response.json({error:"Extracted tables are invalid or too large"},{status:400});updates.tablesJson=JSON.stringify(payload.tables);}
+  if(payload.tables!==undefined){if(!validExtractedTables(payload.tables))return Response.json({error:"Extracted tables are invalid or too large"},{status:400});updates.tablesJson=JSON.stringify(payload.tables);}
   if(payload.status!==undefined&&allowedStatuses.has(String(payload.status)))updates.status=String(payload.status);
   const db=await getDb();
   const [owned]=await db.select({id:pdfDocuments.id}).from(pdfDocuments).where(and(eq(pdfDocuments.workspaceId,session.member.workspaceId),eq(pdfDocuments.id,id))).limit(1);
