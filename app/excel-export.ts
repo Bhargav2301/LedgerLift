@@ -1,4 +1,5 @@
 import { strToU8, zipSync } from "fflate";
+import { analyzeTransactionPatterns, type PatternSheetId } from "./transaction-patterns.ts";
 
 export type ExcelTransaction = {
   page:number; date:string; narration:string; ref:string; debit:number; credit:number;
@@ -8,11 +9,13 @@ export type ExcelJob = {
   name:string; bank:string; period:string; pages:number; rows:ExcelTransaction[]; scannedPages?:number;
 };
 export type ExcelIdentity = { companyName?:string; legalName?:string; gstin?:string; exportFooter?:string; exportedBy?:string; reviewedBy?:string };
+export type ExcelExportOptions={analysisSheets?:PatternSheetId[]};
 
 type PreparedRow = ExcelTransaction & {
   statement:string; dateValue:Date|null; dateSerial:number|null; month:string; opening:number; closing:number;
   calculatedBalance:number; variance:number; calculatedClosing:number;
   statementStart:boolean; debitRank:number; creditRank:number;
+  sourceExcelRow:number;
 };
 
 const XML_HEADER='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
@@ -46,7 +49,7 @@ function prepareRows(jobs:ExcelJob[]){
       const dateValue=parseDate(row.date),opening=index===0?row.balance-row.credit+row.debit:0,closing=index===job.rows.length-1?row.balance:0;
       calculatedBalance+=row.credit-row.debit;
       const variance=row.balance-calculatedBalance;
-      prepared.push({...row,statement:job.name,dateValue,dateSerial:dateValue?excelSerial(dateValue):null,month:monthLabel(dateValue),opening,closing,calculatedBalance,variance,calculatedClosing:index===job.rows.length-1?calculatedBalance:0,statementStart:index===0,debitRank:0,creditRank:0});
+      prepared.push({...row,statement:job.name,dateValue,dateSerial:dateValue?excelSerial(dateValue):null,month:monthLabel(dateValue),opening,closing,calculatedBalance,variance,calculatedClosing:index===job.rows.length-1?calculatedBalance:0,statementStart:index===0,debitRank:0,creditRank:0,sourceExcelRow:prepared.length+3});
     });
   }
   prepared.map((row,index)=>({row,index})).filter(item=>item.row.debit>0).sort((a,b)=>b.row.debit-a.row.debit||a.index-b.index).forEach((item,index)=>{prepared[item.index].debitRank=index+1;});
@@ -197,6 +200,29 @@ function topTransactionsSheet(rows:PreparedRow[]){
   return `${XML_HEADER}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><tabColor rgb="FF01696F"/></sheetPr><dimension ref="B1:F${last}"/><sheetViews><sheetView showGridLines="0" workbookViewId="0"><pane ySplit="3" topLeftCell="B4" activePane="bottomLeft" state="frozen"/><selection pane="topLeft" activeCell="B1" sqref="B1"/><selection pane="bottomLeft" activeCell="B4" sqref="B4"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="16"/><cols><col min="1" max="1" width="3" customWidth="1"/><col min="2" max="2" width="13" customWidth="1"/><col min="3" max="3" width="8" customWidth="1"/><col min="4" max="4" width="60" customWidth="1"/><col min="5" max="5" width="18" customWidth="1"/><col min="6" max="6" width="8" customWidth="1"/></cols><sheetData>${sheetRows.join("")}</sheetData><mergeCells count="3"><mergeCell ref="B1:F1"/><mergeCell ref="B2:F2"/><mergeCell ref="B${debitSection}:F${debitSection}"/></mergeCells><pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.2" footer="0.2"/></worksheet>`;
 }
 
+function patternSheet(rows:PreparedRow[],definition:ReturnType<typeof analyzeTransactionPatterns>[number]){
+  const matches=definition.matches.map(match=>({match,row:rows[match.index]})).filter(item=>Boolean(item.row));
+  const title=definition.name,header=["Statement","Page","Date","Cheque / Ref","Description","Debit (₹)","Credit (₹)","Balance (₹)","Detection basis"];
+  const sheetRows=[rowXml(1,textCell("A1",title,11),24),rowXml(2,header.map((value,index)=>textCell(ref(index+1,2),value,12)).join(""),20)];
+  matches.forEach(({match,row:item},index)=>{
+    const row=index+3,source=item.sourceExcelRow,alt=index%2===0,baseStyle=alt?13:14,dateStyle=alt?27:28;
+    sheetRows.push(rowXml(row,[
+      formulaTextCell(`A${row}`,`'Transactions'!A${source}`,item.statement,baseStyle),
+      formulaCell(`B${row}`,`'Transactions'!B${source}`,item.page,alt?29:30),
+      item.dateSerial!==null?formulaCell(`C${row}`,`'Transactions'!C${source}`,item.dateSerial,dateStyle):formulaTextCell(`C${row}`,`'Transactions'!C${source}`,item.date,dateStyle),
+      formulaTextCell(`D${row}`,`IF('Transactions'!D${source}="","",'Transactions'!D${source})`,item.ref||"",baseStyle),
+      formulaTextCell(`E${row}`,`'Transactions'!E${source}`,item.narration,baseStyle),
+      formulaCell(`F${row}`,`N('Transactions'!F${source})`,item.debit,item.debit>0?15:baseStyle),
+      formulaCell(`G${row}`,`N('Transactions'!G${source})`,item.credit,item.credit>0?16:baseStyle),
+      formulaCell(`H${row}`,`'Transactions'!H${source}`,item.balance,17),
+      textCell(`I${row}`,[match.group,match.reason].filter(Boolean).join(" · "),baseStyle),
+    ].join(""),18));
+  });
+  const last=Math.max(2,matches.length+2);
+  if(!matches.length)sheetRows.push(rowXml(3,textCell("A3","No matching transactions were detected when this workbook was generated.",10),23));
+  return `${XML_HEADER}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><tabColor rgb="FF5F8D91"/><pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="A1:I${Math.max(3,last)}"/><sheetViews><sheetView showGridLines="0" workbookViewId="0"><pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="16"/><cols><col min="1" max="1" width="24" customWidth="1"/><col min="2" max="2" width="8" customWidth="1"/><col min="3" max="3" width="13" customWidth="1"/><col min="4" max="4" width="18" customWidth="1"/><col min="5" max="5" width="55" customWidth="1"/><col min="6" max="8" width="17" customWidth="1"/><col min="9" max="9" width="50" customWidth="1"/></cols><sheetData>${sheetRows.join("")}</sheetData><autoFilter ref="A2:I${last}"/><mergeCells count="1"><mergeCell ref="A1:I1"/></mergeCells><pageMargins left="0.35" right="0.35" top="0.5" bottom="0.5" header="0.2" footer="0.2"/><pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>`;
+}
+
 function cachePoints(values:(string|number)[],kind:"str"|"num"){
   const points=values.map((value,index)=>`<c:pt idx="${index}"><c:v>${esc(String(value))}</c:v></c:pt>`).join("");
   return `<c:${kind}Cache><c:ptCount val="${values.length}"/>${points}</c:${kind}Cache>`;
@@ -213,12 +239,15 @@ function lineChart(monthly:ReturnType<typeof monthlyData>){
 
 const drawingXml=`${XML_HEADER}<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>7</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>7</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>24</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Monthly Credits vs Debits"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor><xdr:twoCellAnchor><xdr:from><xdr:col>8</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>7</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>14</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>24</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="3" name="Monthly Net Cash Flow"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId2"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>`;
 
-export function buildExcelWorkbook(jobs:ExcelJob[],identity:ExcelIdentity={}){
+export function buildExcelWorkbook(jobs:ExcelJob[],identity:ExcelIdentity={},options:ExcelExportOptions={}){
   const rows=prepareRows(jobs),monthly=monthlyData(rows),now=new Date().toISOString();
-  const contentTypes=`${XML_HEADER}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${[1,2,3,4].map(index=>`<Override PartName="/xl/worksheets/sheet${index}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/><Override PartName="/xl/charts/chart2.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`;
+  const patternDefinitions=analyzeTransactionPatterns(rows),selected=new Set(options.analysisSheets||[]);
+  const extraDefinitions=patternDefinitions.filter(definition=>selected.has(definition.id));
+  const sheetNames=["Summary","Transactions","Monthly Analysis","Top Transactions",...extraDefinitions.map(definition=>definition.name)].map(name=>name.slice(0,31));
+  const contentTypes=`${XML_HEADER}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${sheetNames.map((_,index)=>`<Override PartName="/xl/worksheets/sheet${index+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/><Override PartName="/xl/charts/chart2.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`;
   const rootRels=`${XML_HEADER}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>`;
-  const workbook=`${XML_HEADER}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView xWindow="0" yWindow="0" windowWidth="26000" windowHeight="15000"/></bookViews><sheets>${["Summary","Transactions","Monthly Analysis","Top Transactions"].map((name,index)=>`<sheet name="${name}" sheetId="${index+1}" r:id="rId${index+1}"/>`).join("")}</sheets><calcPr calcId="191029" calcMode="auto" calcOnSave="1" fullCalcOnLoad="1" forceFullCalc="1"/></workbook>`;
-  const workbookRels=`${XML_HEADER}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${[1,2,3,4].map(index=>`<Relationship Id="rId${index}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index}.xml"/>`).join("")}<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/></Relationships>`;
+  const workbook=`${XML_HEADER}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView xWindow="0" yWindow="0" windowWidth="26000" windowHeight="15000"/></bookViews><sheets>${sheetNames.map((name,index)=>`<sheet name="${esc(name)}" sheetId="${index+1}" r:id="rId${index+1}"/>`).join("")}</sheets><calcPr calcId="191029" calcMode="auto" calcOnSave="1" fullCalcOnLoad="1" forceFullCalc="1"/></workbook>`;
+  const workbookRels=`${XML_HEADER}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheetNames.map((_,index)=>`<Relationship Id="rId${index+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index+1}.xml"/>`).join("")}<Relationship Id="rId${sheetNames.length+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId${sheetNames.length+2}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/></Relationships>`;
   const themeFill='<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>';
   const themeLine='<a:ln w="6350" cap="flat" cmpd="sng" algn="ctr"><a:prstDash val="solid"/><a:miter/></a:ln>';
   const themeEffect='<a:effectStyle><a:effectLst/></a:effectStyle>';
@@ -227,7 +256,7 @@ export function buildExcelWorkbook(jobs:ExcelJob[],identity:ExcelIdentity={}){
   const sheet3Rels=`${XML_HEADER}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>`;
   const creator=identity.legalName||identity.companyName||"LedgerLift";
   const core=`${XML_HEADER}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:creator>${esc(creator)}</dc:creator><cp:lastModifiedBy>${esc(creator)}</cp:lastModifiedBy><dcterms:created xsi:type="dcterms:W3CDTF">${now}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${now}</dcterms:modified></cp:coreProperties>`;
-  const app=`${XML_HEADER}<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>LedgerLift</Application><DocSecurity>0</DocSecurity><ScaleCrop>false</ScaleCrop><HeadingPairs><vt:vector size="2" baseType="variant"><vt:variant><vt:lpstr>Worksheets</vt:lpstr></vt:variant><vt:variant><vt:i4>4</vt:i4></vt:variant></vt:vector></HeadingPairs><TitlesOfParts><vt:vector size="4" baseType="lpstr"><vt:lpstr>Summary</vt:lpstr><vt:lpstr>Transactions</vt:lpstr><vt:lpstr>Monthly Analysis</vt:lpstr><vt:lpstr>Top Transactions</vt:lpstr></vt:vector></TitlesOfParts></Properties>`;
+  const app=`${XML_HEADER}<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>LedgerLift</Application><DocSecurity>0</DocSecurity><ScaleCrop>false</ScaleCrop><HeadingPairs><vt:vector size="2" baseType="variant"><vt:variant><vt:lpstr>Worksheets</vt:lpstr></vt:variant><vt:variant><vt:i4>${sheetNames.length}</vt:i4></vt:variant></vt:vector></HeadingPairs><TitlesOfParts><vt:vector size="${sheetNames.length}" baseType="lpstr">${sheetNames.map(name=>`<vt:lpstr>${esc(name)}</vt:lpstr>`).join("")}</vt:vector></TitlesOfParts></Properties>`;
   const files:Record<string,Uint8Array>={
     "[Content_Types].xml":strToU8(contentTypes),"_rels/.rels":strToU8(rootRels),"docProps/core.xml":strToU8(core),"docProps/app.xml":strToU8(app),
     "xl/workbook.xml":strToU8(workbook),"xl/_rels/workbook.xml.rels":strToU8(workbookRels),"xl/styles.xml":strToU8(stylesXml()),"xl/theme/theme1.xml":strToU8(theme),
@@ -235,5 +264,6 @@ export function buildExcelWorkbook(jobs:ExcelJob[],identity:ExcelIdentity={}){
     "xl/worksheets/_rels/sheet3.xml.rels":strToU8(sheet3Rels),"xl/drawings/drawing1.xml":strToU8(drawingXml),"xl/drawings/_rels/drawing1.xml.rels":strToU8(drawingRels),
     "xl/charts/chart1.xml":strToU8(columnChart(monthly)),"xl/charts/chart2.xml":strToU8(lineChart(monthly))
   };
+  extraDefinitions.forEach((definition,index)=>{files[`xl/worksheets/sheet${index+5}.xml`]=strToU8(patternSheet(rows,definition));});
   return zipSync(files,{level:6});
 }

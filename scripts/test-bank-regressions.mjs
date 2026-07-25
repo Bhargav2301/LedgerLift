@@ -22,34 +22,34 @@ for(const label of ["DEBIT","DEBITS","WITHDRAW","WITHDRAWS","WITHDRAWAL","WITHDR
   assert.match(label.replace(/[^A-Za-z]/g,""),DEBIT_HEADER_RE,`${label} must map to debit_amount`);
 }
 assert.doesNotMatch("DEPOSIT",DEBIT_HEADER_RE);
-assert.equal(identifyBank("CANARA BANK Account 2424261005211","statement.pdf"),"Canara Bank");
+assert.equal(identifyBank("CANARA BANK Account 9999999999999","statement.pdf"),"Canara Bank");
 
 const canaraPage=[
   chunk("CANARA BANK",30,760,80),
-  chunk("Account 2424261005211",30,740,130),
+  chunk("Account 9999999999999",30,740,130),
   ...header,
   chunk("05-APR-25",50,650,58),
   chunk("OVERDRAFT INTEREST",150,650,116),
-  chunk("175.96",350,650,38),
-  chunk("-1,949,331.19",550,650,82),
+  chunk("123.45",350,650,38),
+  chunk("-1,000.00",550,650,62),
 ];
 const canara=parseStatementPage(canaraPage,1,680,"canara-regression");
 assert.equal(canara.rows.length,1);
 assert.equal(canara.rows[0].date,"05-APR-25");
-assert.equal(canara.rows[0].debit,175.96);
+assert.equal(canara.rows[0].debit,123.45);
 assert.equal(canara.rows[0].credit,0);
-assert.equal(canara.rows[0].balance,-1949331.19);
+assert.equal(canara.rows[0].balance,-1000);
 
 const persisted=JSON.parse(JSON.stringify(canara.rows[0]));
-assert.equal(persisted.debit,175.96,"JSON persistence must preserve the parsed Canara debit");
+assert.equal(persisted.debit,123.45,"JSON persistence must preserve the parsed Canara debit");
 assert.equal(persisted.credit,0);
 
 const mismatched=[
-  {...canara.rows[0],id:"previous",balance:-1949000,debit:0,credit:0,accountBoundary:true},
-  {...canara.rows[0],id:"current",debit:175.96,credit:0,balance:-1949331.19,accountBoundary:false},
+  {...canara.rows[0],id:"previous",balance:-800,debit:0,credit:0,accountBoundary:true},
+  {...canara.rows[0],id:"current",debit:123.45,credit:0,balance:-1000,accountBoundary:false},
 ];
 reconcileRunningBalances(mismatched);
-assert.equal(mismatched[1].debit,175.96,"A failed balance reconciliation must not erase the parsed debit");
+assert.equal(mismatched[1].debit,123.45,"A failed balance reconciliation must not erase the parsed debit");
 assert.equal(mismatched[1].credit,0);
 assert.equal(mismatched[1].validation,"Review");
 assert.match(mismatched[1].issue||"",/Running balance mismatch/);
@@ -78,7 +78,7 @@ assert.equal(bForwardNarration.rows.length,1,"A dated B/F-labelled transaction w
 assert.equal(bForwardNarration.rows[0].debit,25);
 
 const workbook=buildExcelWorkbook([{
-  name:"Canara 2424261005211",
+  name:"Canara synthetic overdraft",
   bank:"Canara Bank",
   period:"05-APR-25",
   pages:1,
@@ -86,8 +86,8 @@ const workbook=buildExcelWorkbook([{
   scannedPages:0,
 }],{exportedBy:"Regression",reviewedBy:"Regression"});
 const transactionXml=strFromU8(unzipSync(workbook)["xl/worksheets/sheet2.xml"]);
-assert.match(transactionXml,/<c r="F3"[^>]*><v>175\.96<\/v><\/c>/,"Excel must retain the Canara debit");
-assert.doesNotMatch(transactionXml,/<c r="G3"[^>]*><v>175\.96<\/v><\/c>/,"Excel must not move the Canara debit to credit");
+assert.match(transactionXml,/<c r="F3"[^>]*><v>123\.45<\/v><\/c>/,"Excel must retain the Canara debit");
+assert.doesNotMatch(transactionXml,/<c r="G3"[^>]*><v>123\.45<\/v><\/c>/,"Excel must not move the Canara debit to credit");
 
 const [reviewSource,persistenceSource]=await Promise.all([
   readFile(new URL("../app/workspace-client.tsx",import.meta.url),"utf8"),
@@ -100,7 +100,7 @@ assert.match(persistenceSource,/updates\.rowsJson=JSON\.stringify\(payload\.rows
 
 console.log(JSON.stringify({
   bank:"Canara Bank",
-  account:"2424261005211",
+  account:"synthetic-overdraft",
   date:"05-APR-25",
   debit:canara.rows[0].debit,
   credit:canara.rows[0].credit,

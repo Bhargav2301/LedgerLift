@@ -43,7 +43,7 @@ test("admin directory API rejects anonymous access",async()=>{
   assert.deepEqual(await response.json(),{error:"Authentication required"});
 });
 
-for(const path of ["/api/conversions","/api/exports","/api/exports/export-id","/api/pdf-documents","/api/settings","/api/admin/operations","/api/admin/backups","/api/admin/workspaces"]){
+for(const path of ["/api/conversions","/api/exports","/api/exports/export-id","/api/pdf-documents","/api/pdf-documents/source","/api/pdf-exports","/api/settings","/api/admin/operations","/api/admin/backups","/api/admin/workspaces"]){
   test(`${path} rejects anonymous access`,async()=>{
     const response=await worker.fetch(new Request(`http://localhost${path}`),env,ctx);
     assert.equal(response.status,401);

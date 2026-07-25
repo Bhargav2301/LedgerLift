@@ -1,15 +1,22 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "../../../db";
-import { auditEvents, conversions, exportEvents } from "../../../db/schema";
+import { auditEvents, conversions, exportEvents, pdfExportEvents } from "../../../db/schema";
 import { memberSession } from "../member-session";
 import { enforceRateLimit, operationalLog, rejectOversizedRequest } from "../../production-controls";
 
 export async function GET(){
   const session=await memberSession();if("error" in session)return session.error;
   const db=await getDb();
-  const exports=await db.select({id:exportEvents.id,fileName:exportEvents.fileName,conversionIdsJson:exportEvents.conversionIdsJson,rowCount:exportEvents.rowCount,actorEmail:exportEvents.actorEmail,createdAt:exportEvents.createdAt}).from(exportEvents).where(eq(exportEvents.workspaceId,session.member.workspaceId)).orderBy(desc(exportEvents.createdAt));
-  operationalLog("export.history_retrieved","info",{actor:session.member.email,workspaceId:session.member.workspaceId,exports:exports.length});
-  return Response.json({exports:exports.map(item=>({...item,conversionIds:JSON.parse(item.conversionIdsJson),conversionIdsJson:undefined}))});
+  const [exports,pdfExports]=await Promise.all([
+    db.select({id:exportEvents.id,fileName:exportEvents.fileName,conversionIdsJson:exportEvents.conversionIdsJson,rowCount:exportEvents.rowCount,actorEmail:exportEvents.actorEmail,createdAt:exportEvents.createdAt}).from(exportEvents).where(eq(exportEvents.workspaceId,session.member.workspaceId)).orderBy(desc(exportEvents.createdAt)),
+    db.select().from(pdfExportEvents).where(eq(pdfExportEvents.workspaceId,session.member.workspaceId)).orderBy(desc(pdfExportEvents.createdAt)),
+  ]);
+  const history=[
+    ...exports.map(item=>({...item,kind:"bank" as const,format:"xlsx",status:"completed",conversionIds:JSON.parse(item.conversionIdsJson),conversionIdsJson:undefined})),
+    ...pdfExports.map(item=>({...item,kind:"pdf-tool" as const,conversionIds:[] as string[]})),
+  ].sort((left,right)=>String(right.createdAt).localeCompare(String(left.createdAt)));
+  operationalLog("export.history_retrieved","info",{actor:session.member.email,workspaceId:session.member.workspaceId,exports:history.length});
+  return Response.json({exports:history});
 }
 
 export async function POST(request:Request){

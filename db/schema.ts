@@ -93,6 +93,13 @@ export const pdfDocuments = sqliteTable("pdf_documents", {
   nativePages: integer("native_pages").notNull().default(0),
   scannedPages: integer("scanned_pages").notNull().default(0),
   status: text("status", { enum: ["Ready", "Needs review", "Failed"] }).notNull().default("Ready"),
+  cellConfidence: real("cell_confidence").notNull().default(0),
+  structureConfidence: real("structure_confidence").notNull().default(0),
+  sensitive: integer("sensitive", { mode: "boolean" }).notNull().default(false),
+  sensitiveKindsJson: text("sensitive_kinds_json").notNull().default("[]"),
+  sourceStored: integer("source_stored", { mode: "boolean" }).notNull().default(false),
+  sourceObjectKey: text("source_object_key").notNull().default(""),
+  sourceSize: integer("source_size").notNull().default(0),
   tablesJson: text("tables_json").notNull().default("[]"),
   warningsJson: text("warnings_json").notNull().default("[]"),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
@@ -101,6 +108,22 @@ export const pdfDocuments = sqliteTable("pdf_documents", {
   uniqueIndex("pdf_documents_workspace_fingerprint_unique").on(table.workspaceId, table.fingerprint),
   index("pdf_documents_workspace_updated_idx").on(table.workspaceId, table.updatedAt),
   index("pdf_documents_owner_idx").on(table.ownerUserId),
+]);
+
+export const pdfExportEvents = sqliteTable("pdf_export_events", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull().references(() => workspaces.id),
+  actorUserId: text("actor_user_id").notNull().references(() => users.id),
+  actorEmail: text("actor_email").notNull(),
+  documentId: text("document_id").notNull().references(() => pdfDocuments.id, { onDelete: "cascade" }),
+  fileName: text("file_name").notNull(),
+  format: text("format", { enum: ["pdf", "csv"] }).notNull(),
+  rowCount: integer("row_count").notNull().default(0),
+  status: text("status", { enum: ["completed", "failed"] }).notNull().default("completed"),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  index("pdf_export_events_workspace_idx").on(table.workspaceId, table.createdAt),
+  index("pdf_export_events_document_idx").on(table.documentId),
 ]);
 
 export const exportEvents = sqliteTable("export_events", {

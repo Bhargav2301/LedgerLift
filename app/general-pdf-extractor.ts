@@ -1,10 +1,21 @@
+export type GeneralPdfSectionKind="table"|"text";
+export type GeneralPdfFormulaColumn={id:string;columnIndex:number;formula:string};
 export type GeneralPdfTable={
   id:string;
   page:number;
+  sourcePages?:number[];
+  kind?:GeneralPdfSectionKind;
   title:string;
   columns:string[];
   rows:string[][];
+  text?:string;
   confidence:number;
+  cellConfidence?:number;
+  structureConfidence?:number;
+  reviewRequired?:boolean;
+  fallbackReason?:string;
+  formulaColumns?:GeneralPdfFormulaColumn[];
+  inferredHeaders?:boolean;
 };
 export type GeneralPdfExtraction={
   pages:number;
@@ -14,11 +25,48 @@ export type GeneralPdfExtraction={
   warnings:string[];
 };
 
-type PdfChunk={str:string;transform:number[];width?:number};
-type TextChunk={text:string;x:number;y:number;width:number};
+type PdfChunk={str:string;transform:number[];width?:number;height?:number};
+type TextChunk={text:string;x:number;y:number;width:number;height?:number};
 type TextLine={y:number;items:TextChunk[];text:string};
 
 const clean=(value:string)=>value.replace(/\s+/g," ").trim();
+const normalizedColumns=(columns:string[])=>columns.map(value=>clean(value).toLowerCase().replace(/[^a-z0-9]+/g," "));
+const headerTerms=new Set([
+  "account","action","amount","balance","branch","category","change","cheque","course","credit","dashboard","date",
+  "debit","deposit","description","details","diagnosis","field","finding","formula","implication","instructions",
+  "item","metric","n","name","notes","particulars","price","quantity","quiz","rate","recommended","reference",
+  "remarks","section","sheet","status","transaction","type","value","withdrawal",
+]);
+const repairableWrappedWords=new Set([
+  "administrator","administrators","assignment","assignments","attempt","attempts","completion","completions",
+  "description","descriptions","information","intervention","interventions","management","particulars",
+  "recommendation","recommendations","reference","transaction","transactions","withdrawal","withdrawals",
+]);
+
+export function normalizeGeneralPdfSections(value:GeneralPdfTable[]){
+  return value.map((section,index)=>{
+    const kind:GeneralPdfSectionKind=section.kind||(section.columns.length===1&&/^text$/i.test(section.columns[0]||"")?"text":"table");
+    const sourcePages=section.sourcePages?.length?[...new Set(section.sourcePages)].sort((a,b)=>a-b):[section.page||index+1];
+    const text=kind==="text"?(section.text||section.rows.map(row=>row[0]||"").join("\n")):undefined;
+    return {
+      ...section,
+      id:section.id||`section-${index+1}`,
+      page:sourcePages[0]||section.page||index+1,
+      sourcePages,
+      kind,
+      title:section.title||`Page ${sourcePages[0]||index+1}`,
+      columns:kind==="text"?["Text"]:section.columns,
+      rows:kind==="text"?(text?[[text]]:[]):section.rows,
+      text,
+      confidence:Number.isFinite(section.confidence)?Math.max(0,Math.min(100,Math.round(section.confidence))):0,
+      cellConfidence:Number.isFinite(section.cellConfidence)?Math.max(0,Math.min(100,Math.round(section.cellConfidence!))):Math.max(0,Math.min(100,Math.round(section.confidence||0))),
+      structureConfidence:Number.isFinite(section.structureConfidence)?Math.max(0,Math.min(100,Math.round(section.structureConfidence!))):Math.max(0,Math.min(100,Math.round(section.confidence||0))),
+      reviewRequired:section.reviewRequired??(kind==="text"||section.confidence<75||(section.structureConfidence??section.confidence)<75),
+      formulaColumns:kind==="table"?(section.formulaColumns||[]).filter(item=>Number.isInteger(item.columnIndex)&&item.columnIndex>=0&&item.columnIndex<section.columns.length&&typeof item.formula==="string"):[],
+      inferredHeaders:Boolean(section.inferredHeaders||kind==="table"&&section.columns.some(value=>/^(?:column|inferred column) \d+$/i.test(value))),
+    } satisfies GeneralPdfTable;
+  });
+}
 
 function groupLines(chunks:TextChunk[]){
   const lines:TextLine[]=[];
@@ -34,9 +82,23 @@ function groupLines(chunks:TextChunk[]){
   });
 }
 
+function splitEmbeddedColumns(value:string){
+  const raw=value.trim();
+  const delimiter=raw.includes("\t")?/\t+/:raw.includes("|")?/\s*\|\s*/:/\s{2,}/;
+  const parts=raw.split(delimiter).map(clean).filter(Boolean);
+  return parts.length>1?parts:[clean(raw)];
+}
+
 function cellsForLine(line:TextLine){
   const cells:string[]=[];let current="",right=0;
   for(const item of line.items){
+    const embedded=splitEmbeddedColumns(item.text);
+    if(embedded.length>1){
+      if(current){cells.push(clean(current));current="";}
+      cells.push(...embedded);
+      right=Math.max(right,item.x+Math.max(item.width,item.text.length*3.5));
+      continue;
+    }
     const gap=item.x-right;
     if(current&&gap>18){cells.push(clean(current));current="";}
     current=clean(`${current} ${item.text}`);
@@ -51,36 +113,310 @@ function mostlyText(values:string[]){
   return populated.filter(value=>!/^[-+₹$€£]?\s*\d[\d,]*(?:\.\d+)?%?$/.test(value)).length/populated.length>=.7;
 }
 
+function headerTermCount(values:string[]){
+  return values.reduce((count,value)=>{
+    const words=clean(value).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    return count+(words.some(word=>headerTerms.has(word))?1:0);
+  },0);
+}
+
+function looksLikeHeader(values:string[],next:string[]=[]){
+  const populated=values.filter(Boolean);
+  if(populated.length<2||!mostlyText(values))return false;
+  const keywordCount=headerTermCount(values);
+  if(keywordCount>=Math.max(1,Math.ceil(populated.length*.34)))return true;
+  return Boolean(next.length&&!mostlyText(next)&&populated.every(value=>value.length<=48));
+}
+
+function repairWrappedValue(value:string){
+  let repaired=clean(value).replace(/\b(\d{1,3}(?:,\d{3})*,\d{1,2})\s+(\d{1,2})\b/g,"$1$2");
+  repaired=repaired
+    .replace(/\bC\s+F\s*(\d+)\b/g,"CF$1")
+    .replace(/\bW\s+S\s*(\d+)\b/g,"WS$1")
+    .replace(/\bD\s+B\s*(\d+)\b/g,"DB$1");
+  if(/^\d(?:\s+\d)+$/.test(repaired))repaired=repaired.replace(/\s+/g,"");
+  let tokens=repaired.split(" "),changed=true;
+  while(changed){
+    changed=false;
+    const next:string[]=[];
+    for(let index=0;index<tokens.length;index++){
+      const left=tokens[index],right=tokens[index+1];
+      if(right&&/^[A-Za-z]+$/.test(left)&&/^[A-Za-z]+$/.test(right)&&repairableWrappedWords.has(`${left}${right}`.toLowerCase())){
+        next.push(`${left}${right}`);index++;changed=true;
+      }else next.push(left);
+    }
+    tokens=next;
+  }
+  return clean(tokens.join(" "));
+}
+
+function tableFromRows(rows:string[][],page:number,index:number,confidence:number,fallbackReason?:string){
+  const width=Math.min(50,Math.max(...rows.map(row=>row.length)));
+  const normalized=rows.map(row=>Array.from({length:width},(_,cell)=>row[cell]||""));
+  const first=normalized[0],second=normalized[1]||[];
+  const hasHeader=looksLikeHeader(first,second);
+  const columns=hasHeader?first.map((value,column)=>value||`Column ${column+1}`):Array.from({length:width},(_,column)=>`Column ${column+1}`);
+  return {
+    id:`page-${page}-table-${index+1}`,
+    page,
+    sourcePages:[page],
+    kind:"table" as const,
+    title:`Page ${page} · Table ${index+1}`,
+    columns,
+    rows:(hasHeader?normalized.slice(1):normalized).filter(row=>row.some(Boolean)),
+    confidence,
+    cellConfidence:confidence,
+    structureConfidence:confidence,
+    reviewRequired:confidence<75,
+    fallbackReason,
+    inferredHeaders:!hasHeader,
+  } satisfies GeneralPdfTable;
+}
+
+type TableLine={line:TextLine;cells:string[]};
+type DetectedTable={table:GeneralPdfTable;lines:TextLine[];topY:number};
+
+function physicalRowsFromHeaderAnchors(group:TableLine[]){
+  const first=group[0]?.line;
+  if(!first||first.items.length<2||first.items.length>12)return null;
+  const header=first.items.map(item=>clean(item.text));
+  if(!looksLikeHeader(header))return null;
+  const anchors=first.items.map(item=>item.x);
+  const rows=group.map(({line})=>{
+    const cells=Array<string[]>(anchors.length).fill(null).map(()=>[]);
+    for(const item of line.items){
+      let target=0,distance=Number.POSITIVE_INFINITY;
+      anchors.forEach((anchor,index)=>{
+        const next=Math.abs(item.x-anchor);
+        if(next<distance){distance=next;target=index;}
+      });
+      cells[target].push(item.text);
+    }
+    return cells.map(parts=>repairWrappedValue(parts.join(" ")));
+  });
+  return {anchors,rows};
+}
+
+function continuationThreshold(group:TableLine[]){
+  const startsWithHeader=Boolean(group[0]&&looksLikeHeader(group[0].line.items.map(item=>item.text)));
+  const start=startsWithHeader?2:1;
+  const gaps=group.slice(start).map((item,index)=>group[start+index-1].line.y-item.line.y).filter(gap=>gap>2&&gap<=42).sort((a,b)=>a-b);
+  if(gaps.length<3)return 0;
+  const heights=group.flatMap(row=>row.line.items.map(item=>item.height||0)).filter(height=>height>0).sort((a,b)=>a-b);
+  if(heights.length){
+    const lineHeight=heights[Math.floor(heights.length/2)],threshold=lineHeight*1.55;
+    return gaps.some(gap=>gap<=threshold)&&gaps.some(gap=>gap>threshold)?threshold:0;
+  }
+  let split=-1,bestDifference=0;
+  for(let index=0;index<gaps.length-1;index++){
+    const difference=gaps[index+1]-gaps[index];
+    if(difference>bestDifference){bestDifference=difference;split=index;}
+  }
+  if(split<0||bestDifference<3||gaps[split+1]/Math.max(1,gaps[split])<1.25)return 0;
+  return (gaps[split]+gaps[split+1])/2;
+}
+
+function reconstructAnchoredRows(group:TableLine[]){
+  const anchored=physicalRowsFromHeaderAnchors(group);
+  if(!anchored)return group.map(row=>row.cells);
+  const threshold=continuationThreshold(group),logical:string[][]=[];
+  for(let index=0;index<anchored.rows.length;index++){
+    const row=anchored.rows[index],gap=index?group[index-1].line.y-group[index].line.y:Number.POSITIVE_INFINITY;
+    if(index===0||!threshold||gap>threshold)logical.push([...row]);
+    else{
+      const previous=logical.at(-1)!;
+      row.forEach((value,column)=>{
+        if(value)previous[column]=repairWrappedValue(`${previous[column]||""} ${value}`);
+      });
+    }
+  }
+  return logical;
+}
+
 function pageTables(lines:TextLine[],page:number){
-  const groups:{line:TextLine;cells:string[]}[][]=[];let current:{line:TextLine;cells:string[]}[]=[];
-  const flush=()=>{if(current.length>=2)groups.push(current);current=[];};
+  const groups:TableLine[][]=[];let current:TableLine[]=[];
+  const flush=()=>{
+    if(current.filter(row=>row.cells.length>=2).length>=2)groups.push(current);
+    current=[];
+  };
   for(const line of lines){
     const cells=cellsForLine(line);
-    if(cells.length<2){flush();continue;}
-    if(current.length&&current.at(-1)!.line.y-line.y>42)flush();
+    const gap=current.length?current.at(-1)!.line.y-line.y:Number.POSITIVE_INFINITY;
+    if(cells.length<2){
+      const hasTableSeed=current.filter(row=>row.cells.length>=2).length>=2;
+      const hasAnchoredHeader=Boolean(current.length&&looksLikeHeader(current[0].line.items.map(item=>item.text)));
+      if((hasAnchoredHeader&&gap<=24||hasTableSeed&&gap<=18)&&line.items.length)current.push({line,cells});
+      else flush();
+      continue;
+    }
+    if(current.length&&gap>42){
+      const headerAwaitingFirstRow=current.length===1&&looksLikeHeader(current[0].line.items.map(item=>item.text))&&gap<=96;
+      if(!headerAwaitingFirstRow)flush();
+    }
     current.push({line,cells});
   }
   flush();
   return groups.map((group,index)=>{
-    const width=Math.min(50,Math.max(...group.map(row=>row.cells.length)));
-    const normalized=group.map(row=>Array.from({length:width},(_,cell)=>row.cells[cell]||""));
-    const first=normalized[0],second=normalized[1]||[];
-    const hasHeader=mostlyText(first)&&(new Set(first.map(clean)).size===first.filter(Boolean).length||!mostlyText(second));
-    const columns=hasHeader?first.map((value,column)=>value||`Column ${column+1}`):Array.from({length:width},(_,column)=>`Column ${column+1}`);
-    const rows=(hasHeader?normalized.slice(1):normalized).filter(row=>row.some(Boolean));
-    const consistency=group.filter(row=>Math.abs(row.cells.length-width)<=1).length/group.length;
-    return {id:`page-${page}-table-${index+1}`,page,title:`Page ${page} · Table ${index+1}`,columns,rows,confidence:Math.round(72+consistency*24)} satisfies GeneralPdfTable;
+    const rows=reconstructAnchoredRows(group);
+    const width=Math.min(50,Math.max(...rows.map(row=>row.length)));
+    const consistency=rows.filter(row=>Math.abs(row.length-width)<=1).length/rows.length;
+    const inferredFromEmbeddedSpacing=group.some(row=>row.line.items.length===1&&splitEmbeddedColumns(row.line.items[0].text).length>1);
+    return {
+      table:tableFromRows(
+        rows,page,index,
+        inferredFromEmbeddedSpacing?74:Math.round(72+consistency*24),
+        inferredFromEmbeddedSpacing?"Columns inferred from repeated spacing or delimiters":undefined,
+      ),
+      lines:group.map(row=>row.line),
+      topY:group[0]?.line.y||0,
+    } satisfies DetectedTable;
   });
 }
 
+function secondaryStructure(lines:TextLine[],page:number){
+  const delimiterRows=lines.map(line=>({line,row:splitEmbeddedColumns(line.items.length===1?line.items[0].text:line.text)})).filter(item=>item.row.length>1);
+  if(delimiterRows.length>=2){
+    const widths=new Map<number,number>();
+    delimiterRows.forEach(({row})=>widths.set(row.length,(widths.get(row.length)||0)+1));
+    const [width,count]=[...widths.entries()].sort((a,b)=>b[1]-a[1])[0]||[0,0];
+    const consistent=delimiterRows.filter(({row})=>Math.abs(row.length-width)<=1);
+    if(width>=2&&count>=2&&consistent.length/Math.max(1,delimiterRows.length)>=.6){
+      return {
+        table:tableFromRows(consistent.map(({row})=>row),page,0,74,"Columns inferred from repeated spacing or delimiters"),
+        lines:consistent.map(({line})=>line),
+        topY:consistent[0]?.line.y||0,
+      } satisfies DetectedTable;
+    }
+  }
+  const pairs:{row:string[];lines:TextLine[]}[]=[];let active:{row:string[];lines:TextLine[]}|null=null;
+  for(const line of lines){
+    const match=line.text.match(/^([^:]{2,80}):\s*(.*)$/);
+    if(match){
+      if(active)pairs.push(active);
+      active={row:[clean(match[1]),clean(match[2])],lines:[line]};
+    }else if(active){
+      active.row[1]=repairWrappedValue(`${active.row[1]} ${line.text}`);
+      active.lines.push(line);
+    }
+  }
+  if(active)pairs.push(active);
+  if(pairs.length>=3){
+    const table=tableFromRows(
+      [["Field","Value"],...pairs.map(({row})=>row)],page,0,84,
+      "Key/value structure reconstructed from repeated labels and wrapped text",
+    );
+    table.reviewRequired=true;
+    return {
+      table,
+      lines:pairs.flatMap(pair=>pair.lines),
+      topY:pairs[0]?.lines[0]?.y||0,
+    } satisfies DetectedTable;
+  }
+  return null;
+}
+
+function textSectionsFromLines(lines:TextLine[],consumed:Set<TextLine>,page:number){
+  const groups:TextLine[][]=[];let current:TextLine[]=[];
+  const flush=()=>{if(current.some(line=>line.text))groups.push(current);current=[];};
+  for(const line of lines){
+    if(consumed.has(line))flush();
+    else current.push(line);
+  }
+  flush();
+  return groups.map((group,index)=>{
+    const text=group.map(line=>line.text).filter(Boolean).join("\n");
+    return {
+      table:{
+        id:`page-${page}-text-${index+1}`,page,sourcePages:[page],kind:"text" as const,title:`Page ${page} · Text ${index+1}`,
+        columns:["Text"],rows:[[text]],text,confidence:96,cellConfidence:96,structureConfidence:92,reviewRequired:false,
+      } satisfies GeneralPdfTable,
+      lines:group,
+      topY:group[0]?.y||0,
+    };
+  });
+}
+
+function compatibleTables(left:GeneralPdfTable,right:GeneralPdfTable){
+  if(left.kind==="text"||right.kind==="text"||left.columns.length!==right.columns.length)return false;
+  const a=normalizedColumns(left.columns),b=normalizedColumns(right.columns);
+  const matches=a.filter((value,index)=>value===b[index]||/^column \d+$/.test(value)&&/^column \d+$/.test(b[index])).length;
+  return matches/Math.max(1,a.length)>=.65;
+}
+
+export function mergeContinuousSections(value:GeneralPdfTable[]){
+  const merged:GeneralPdfTable[]=[];
+  for(const section of normalizeGeneralPdfSections(value)){
+    const previous=merged.at(-1);
+    if(previous&&compatibleTables(previous,section)){
+      const sourcePages=[...new Set([...(previous.sourcePages||[previous.page]),...(section.sourcePages||[section.page])])].sort((a,b)=>a-b);
+      const previousRowCount=previous.rows.length;
+      const incoming=section.rows.map(row=>[...row]);
+      if(incoming[0]&&!incoming[0][0]&&incoming[0].some(Boolean)&&previous.rows.length){
+        const continuation=incoming.shift()!,last=previous.rows.at(-1)!;
+        continuation.forEach((cell,index)=>{if(cell)last[index]=repairWrappedValue(`${last[index]||""} ${cell}`);});
+      }
+      const totalRows=previous.rows.length+incoming.length;
+      previous.rows=[...previous.rows,...incoming];
+      previous.sourcePages=sourcePages;
+      previous.title=sourcePages.length>1?`Pages ${sourcePages[0]}–${sourcePages.at(-1)} · Continuous table`:previous.title;
+      previous.confidence=Math.round((previous.confidence*previousRowCount+section.confidence*incoming.length)/Math.max(1,totalRows));
+      previous.cellConfidence=Math.round(((previous.cellConfidence??previous.confidence)*previousRowCount+(section.cellConfidence??section.confidence)*incoming.length)/Math.max(1,totalRows));
+      previous.structureConfidence=Math.min(previous.structureConfidence??previous.confidence,section.structureConfidence??section.confidence);
+      previous.reviewRequired=previous.reviewRequired||section.reviewRequired;
+      previous.fallbackReason=previous.fallbackReason||section.fallbackReason;
+      previous.inferredHeaders=previous.inferredHeaders||section.inferredHeaders;
+    }else merged.push({...section});
+  }
+  return merged;
+}
+
+export function flagStructuralFragments(value:GeneralPdfTable[]){
+  const sections=normalizeGeneralPdfSections(value).map(section=>({...section}));
+  const byPage=new Map<number,number[]>();
+  sections.forEach((section,index)=>{
+    if(section.kind!=="table"||section.rows.length>=5||section.columns.length<2||section.columns.length>6)return;
+    for(const page of section.sourcePages||[section.page])byPage.set(page,[...(byPage.get(page)||[]),index]);
+  });
+  const warnings:string[]=[];
+  for(const [page,indexes] of byPage){
+    const unique=[...new Set(indexes)];
+    if(unique.length<3)continue;
+    warnings.push(`Page ${page}: ${unique.length} small tables may be fragments of one logical table`);
+    for(const index of unique){
+      const section=sections[index],reason=`Possible table fragment: ${unique.length} small tables were detected on source page ${page}; consider merging`;
+      section.structureConfidence=Math.min(section.structureConfidence??section.confidence,64);
+      section.reviewRequired=true;
+      section.fallbackReason=[section.fallbackReason,reason].filter(Boolean).join(" · ");
+    }
+  }
+  return {sections,warnings};
+}
+
 export function extractGeneralPdfPage(chunks:TextChunk[],page:number){
-  const lines=groupLines(chunks),tables=pageTables(lines,page);
-  if(tables.length)return {tables,warnings:[] as string[]};
-  const textRows=lines.map(line=>[line.text]).filter(row=>row[0]);
-  if(!textRows.length)return {tables:[] as GeneralPdfTable[],warnings:[`Page ${page}: no machine-readable text found`]};
+  const lines=groupLines(chunks),detectedTables=pageTables(lines,page);
+  if(detectedTables.length){
+    const consumed=new Set(detectedTables.flatMap(item=>item.lines));
+    const sections=[...detectedTables,...textSectionsFromLines(lines,consumed,page)].sort((a,b)=>b.topY-a.topY).map(item=>item.table);
+    return {tables:sections,warnings:[] as string[]};
+  }
+  const inferred=secondaryStructure(lines,page);
+  if(inferred){
+    const consumed=new Set(inferred.lines);
+    const sections=[inferred,...textSectionsFromLines(lines,consumed,page)].sort((a,b)=>b.topY-a.topY).map(item=>item.table);
+    return {
+    tables:sections,
+    warnings:[`Page ${page}: table grid was unavailable; columns were inferred and should be reviewed`],
+    };
+  }
+  const text=lines.map(line=>line.text).filter(Boolean).join("\n");
+  if(!text)return {tables:[] as GeneralPdfTable[],warnings:[`Page ${page}: no machine-readable text found`]};
   return {
-    tables:[{id:`page-${page}-text`,page,title:`Page ${page} · Extracted text`,columns:["Text"],rows:textRows,confidence:68}],
-    warnings:[`Page ${page}: no table grid detected; exported as ordered text`],
+    tables:[{
+      id:`page-${page}-text`,page,sourcePages:[page],kind:"text",title:`Page ${page} · Unstructured text`,
+      columns:["Text"],rows:[[text]],text,confidence:76,cellConfidence:76,structureConfidence:40,reviewRequired:true,
+      fallbackReason:"No reliable table or repeated column pattern was detected",
+    } satisfies GeneralPdfTable],
+    warnings:[`Page ${page}: unstructured text fallback requires review`],
   };
 }
 
@@ -96,12 +432,23 @@ export async function extractGeneralPdf(data:Uint8Array,password?:string):Promis
     for(let pageNo=1;pageNo<=pdf.numPages;pageNo++){
       const page=await pdf.getPage(pageNo),content=await page.getTextContent();
       const chunks=(content.items as PdfChunk[]).filter(item=>item.str?.trim()).map(item=>({
-        text:clean(item.str),x:item.transform[4],y:item.transform[5],width:item.width||0,
+        text:item.str.trim(),x:item.transform[4],y:item.transform[5],width:item.width||0,height:item.height||Math.abs(item.transform[3]||0),
       }));
-      if(chunks.length<2){scannedPages++;warnings.push(`Page ${pageNo}: scan-only page requires OCR`);continue;}
+      if(!chunks.length){
+        scannedPages++;warnings.push(`Page ${pageNo}: scan-only page requires OCR`);
+        tables.push({
+          id:`page-${pageNo}-scan`,page:pageNo,sourcePages:[pageNo],kind:"text",title:`Page ${pageNo} · OCR required`,
+          columns:["Text"],rows:[[""]],text:"",confidence:0,cellConfidence:0,structureConfidence:0,reviewRequired:true,
+          fallbackReason:"No machine-readable text was present on this page",
+        });
+        continue;
+      }
       nativePages++;
       const result=extractGeneralPdfPage(chunks,pageNo);tables.push(...result.tables);warnings.push(...result.warnings);
     }
-    return {pages:pdf.numPages,nativePages,scannedPages,tables,warnings};
+    // PDF Tools presents extraction page by page. Keep page boundaries intact
+    // instead of merging structurally similar tables across source pages.
+    const fragmented=flagStructuralFragments(tables);
+    return {pages:pdf.numPages,nativePages,scannedPages,tables:fragmented.sections,warnings:[...warnings,...fragmented.warnings]};
   }finally{await pdf.destroy();}
 }

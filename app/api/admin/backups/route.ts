@@ -1,5 +1,5 @@
 import { getDb } from "../../../../db";
-import { auditEvents, conversions, exportEvents, pdfDocuments, users, workspaces } from "../../../../db/schema";
+import { auditEvents, conversions, exportEvents, pdfDocuments, pdfExportEvents, users, workspaces } from "../../../../db/schema";
 import { getChatGPTUser } from "../../../chatgpt-auth";
 import { bootstrapOrFindMember } from "../../../directory";
 import { enforceRateLimit, operationalLog, rejectOversizedRequest, runtimeInfo } from "../../../production-controls";
@@ -17,17 +17,18 @@ export async function GET(request:Request){
   const rate=await enforceRateLimit(request,"backup.create",session.member.id,6,3600);if(rate instanceof Response)return rate;
   const db=await getDb(),generatedAt=new Date().toISOString(),runtime=await runtimeInfo();
   await db.insert(auditEvents).values({actorEmail:session.member.email,action:"backup.created",targetType:"system",targetId:generatedAt,metadata:JSON.stringify({format:"ledgerlift-backup-v1"})});
-  const [workspaceRows,userRows,conversionRows,pdfDocumentRows,exportRows,auditRows]=await Promise.all([
+  const [workspaceRows,userRows,conversionRows,pdfDocumentRows,exportRows,pdfExportRows,auditRows]=await Promise.all([
     db.select().from(workspaces).orderBy(workspaces.createdAt),
     db.select({id:users.id,email:users.email,name:users.name,designation:users.designation,phone:users.phone,role:users.role,status:users.status,workspaceId:users.workspaceId,invitedBy:users.invitedBy,invitedAt:users.invitedAt,acceptedAt:users.acceptedAt,lastActiveAt:users.lastActiveAt,createdAt:users.createdAt,updatedAt:users.updatedAt}).from(users).orderBy(users.createdAt),
     db.select().from(conversions).orderBy(conversions.createdAt),
     db.select().from(pdfDocuments).orderBy(pdfDocuments.createdAt),
     db.select().from(exportEvents).orderBy(exportEvents.createdAt),
+    db.select().from(pdfExportEvents).orderBy(pdfExportEvents.createdAt),
     db.select().from(auditEvents).orderBy(auditEvents.createdAt),
   ]);
-  const data={workspaces:workspaceRows,users:userRows,conversions:conversionRows,pdfDocuments:pdfDocumentRows,exports:exportRows,auditEvents:auditRows};
+  const data={workspaces:workspaceRows,users:userRows,conversions:conversionRows,pdfDocuments:pdfDocumentRows,exports:exportRows,pdfExports:pdfExportRows,auditEvents:auditRows};
   const serialized=JSON.stringify(data),digest=await checksum(serialized);
-  const snapshot={manifest:{format:"ledgerlift-backup-v1",generatedAt,environment:runtime.environment,release:runtime.release,checksum:`sha256:${digest}`,counts:{workspaces:workspaceRows.length,users:userRows.length,conversions:conversionRows.length,pdfDocuments:pdfDocumentRows.length,exports:exportRows.length,auditEvents:auditRows.length}},data};
+  const snapshot={manifest:{format:"ledgerlift-backup-v1",generatedAt,environment:runtime.environment,release:runtime.release,checksum:`sha256:${digest}`,counts:{workspaces:workspaceRows.length,users:userRows.length,conversions:conversionRows.length,pdfDocuments:pdfDocumentRows.length,exports:exportRows.length,pdfExports:pdfExportRows.length,auditEvents:auditRows.length}},data};
   operationalLog("backup.created","info",{actor:session.member.email,...snapshot.manifest.counts,bytes:serialized.length});
   const date=generatedAt.slice(0,10);
   return new Response(JSON.stringify(snapshot),{headers:{"Content-Type":"application/json; charset=utf-8","Content-Disposition":`attachment; filename="ledgerlift-backup-${date}.json"`,"Cache-Control":"no-store"}});

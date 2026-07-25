@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import { getDb } from "../../../../db";
-import { auditEvents, conversions, exportEvents, users, workspaces } from "../../../../db/schema";
+import { auditEvents, conversions, exportEvents, pdfExportEvents, users, workspaces } from "../../../../db/schema";
 import { enforceRateLimit, operationalLog, runtimeInfo } from "../../../production-controls";
 import { getChatGPTUser } from "../../../chatgpt-auth";
 import { bootstrapOrFindMember } from "../../../directory";
@@ -18,22 +18,23 @@ function jsonArray(value:string){try{const parsed=JSON.parse(value);return Array
 export async function GET(){
   const session=await adminSession();if("error" in session)return session.error;
   const db=await getDb();
-  const [workspaceRows,userRows,conversionRows,exportRows,auditRows,lastBackupRows]=await Promise.all([
+  const [workspaceRows,userRows,conversionRows,exportRows,pdfExportRows,auditRows,lastBackupRows]=await Promise.all([
     db.select().from(workspaces).orderBy(workspaces.name),
     db.select({id:users.id,workspaceId:users.workspaceId,status:users.status}).from(users),
     db.select({id:conversions.id,name:conversions.name,bank:conversions.bank,status:conversions.status,lifecycle:conversions.lifecycle,confidence:conversions.confidence,rowsJson:conversions.rowsJson,warningsJson:conversions.warningsJson,workspaceId:conversions.workspaceId,workspaceName:workspaces.name,ownerEmail:users.email,updatedAt:conversions.updatedAt,createdAt:conversions.createdAt}).from(conversions).innerJoin(workspaces,eq(conversions.workspaceId,workspaces.id)).innerJoin(users,eq(conversions.ownerUserId,users.id)).orderBy(desc(conversions.updatedAt)),
     db.select({id:exportEvents.id,workspaceId:exportEvents.workspaceId,rowCount:exportEvents.rowCount,createdAt:exportEvents.createdAt}).from(exportEvents),
+    db.select({id:pdfExportEvents.id,workspaceId:pdfExportEvents.workspaceId,rowCount:pdfExportEvents.rowCount,createdAt:pdfExportEvents.createdAt,status:pdfExportEvents.status}).from(pdfExportEvents),
     db.select().from(auditEvents).orderBy(desc(auditEvents.createdAt)).limit(100),
     db.select({createdAt:auditEvents.createdAt}).from(auditEvents).where(eq(auditEvents.action,"backup.created")).orderBy(desc(auditEvents.createdAt)).limit(1),
   ]);
   const now=Date.now();
   const workspaceHealth=workspaceRows.map(workspace=>{
-    const workspaceUsers=userRows.filter(user=>user.workspaceId===workspace.id),workspaceConversions=conversionRows.filter(item=>item.workspaceId===workspace.id),workspaceExports=exportRows.filter(item=>item.workspaceId===workspace.id);
+    const workspaceUsers=userRows.filter(user=>user.workspaceId===workspace.id),workspaceConversions=conversionRows.filter(item=>item.workspaceId===workspace.id),workspaceExports=exportRows.filter(item=>item.workspaceId===workspace.id),workspacePdfExports=pdfExportRows.filter(item=>item.workspaceId===workspace.id);
     const cutoff=now-workspace.retentionDays*86400000;
-    return {id:workspace.id,name:workspace.name,status:workspace.status,retentionDays:workspace.retentionDays,users:workspaceUsers.length,activeUsers:workspaceUsers.filter(user=>user.status==="active").length,conversions:workspaceConversions.length,needsReview:workspaceConversions.filter(item=>item.status==="Needs review").length,failed:workspaceConversions.filter(item=>item.status==="Failed"||item.status==="Password required").length,exports:workspaceExports.length,eligibleForCleanup:workspaceConversions.filter(item=>item.lifecycle==="archived"&&new Date(item.updatedAt).getTime()<=cutoff).length};
+    return {id:workspace.id,name:workspace.name,status:workspace.status,retentionDays:workspace.retentionDays,users:workspaceUsers.length,activeUsers:workspaceUsers.filter(user=>user.status==="active").length,conversions:workspaceConversions.length,needsReview:workspaceConversions.filter(item=>item.status==="Needs review").length,failed:workspaceConversions.filter(item=>item.status==="Failed"||item.status==="Password required").length,exports:workspaceExports.length+workspacePdfExports.length,eligibleForCleanup:workspaceConversions.filter(item=>item.lifecycle==="archived"&&new Date(item.updatedAt).getTime()<=cutoff).length};
   });
   const totalRows=conversionRows.reduce((sum,item)=>sum+jsonArray(item.rowsJson).length,0);
-  const metrics={users:userRows.length,activeUsers:userRows.filter(user=>user.status==="active").length,workspaces:workspaceRows.length,conversions:conversionRows.length,processing:conversionRows.filter(item=>item.status==="Processing").length,needsReview:conversionRows.filter(item=>item.status==="Needs review").length,failed:conversionRows.filter(item=>item.status==="Failed"||item.status==="Password required").length,exports:exportRows.length,exportRows:exportRows.reduce((sum,item)=>sum+item.rowCount,0),totalRows};
+  const metrics={users:userRows.length,activeUsers:userRows.filter(user=>user.status==="active").length,workspaces:workspaceRows.length,conversions:conversionRows.length,processing:conversionRows.filter(item=>item.status==="Processing").length,needsReview:conversionRows.filter(item=>item.status==="Needs review").length,failed:conversionRows.filter(item=>item.status==="Failed"||item.status==="Password required").length,exports:exportRows.length+pdfExportRows.length,exportRows:[...exportRows,...pdfExportRows].reduce((sum,item)=>sum+item.rowCount,0),totalRows};
   const exceptions=conversionRows.filter(item=>["Needs review","Failed","Password required"].includes(item.status)).slice(0,20).map(item=>({...item,rows:jsonArray(item.rowsJson).length,warnings:jsonArray(item.warningsJson),rowsJson:undefined,warningsJson:undefined}));
   const recent=conversionRows.slice(0,10).map(item=>({...item,rows:jsonArray(item.rowsJson).length,warnings:jsonArray(item.warningsJson),rowsJson:undefined,warningsJson:undefined}));
   const audit=auditRows.map(event=>{let metadata:unknown={};try{metadata=JSON.parse(event.metadata);}catch{}return {...event,metadata};});
