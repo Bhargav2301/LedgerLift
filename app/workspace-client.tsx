@@ -5,6 +5,7 @@ import Link from "next/link";
 import { buildExcelWorkbook } from "./excel-export";
 import { extractBankStatement } from "./pdf-extractor";
 import { analyzeTransactionPatterns, type PatternSheetId } from "./transaction-patterns";
+import { createOcrSession } from "./browser-ocr";
 
 type Status = "Ready" | "Needs review" | "Processing" | "Password required" | "Failed";
 type Lifecycle = "active" | "archived";
@@ -20,6 +21,7 @@ type Job = {
   sourceBytes?: Uint8Array; sourceFileName?: string;
   exportedAt?: string|null; reviewedAt?:string|null; createdAt?: string; updatedAt?: string;
   exportedBy?:string; reviewedBy?:string; summaryNote?:string;
+  ocrProgress?:number;ocrEngine?:string;
 };
 type ExportEvent={id:string;fileName:string;conversionIds:string[];rowCount:number;actorEmail:string;createdAt:string;kind?:"bank"|"pdf-tool";format?:"xlsx"|"docx"|"pdf";status?:"completed"|"failed";documentId?:string};
 type CompanyIdentity={name?:string;legalName?:string;gstin?:string;exportFooter?:string};
@@ -144,6 +146,18 @@ export default function WorkspaceApp({currentUser}:{currentUser:WorkspaceUser}){
   function flash(message:string){setToast(message);window.setTimeout(()=>setToast(""),2800);}
   function updateJob(id:string,fn:(j:Job)=>Job){setJobs(js=>js.map(j=>j.id===id?fn(j):j)); if(active?.id===id)setActive(a=>a?fn(a):a);}
   async function patchConversion(id:string,changes:Record<string,unknown>){const response=await fetch("/api/conversions",{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({id,...changes})});if(!response.ok){const payload=await response.json().catch(()=>({}));throw new Error(payload.error||"Could not save conversion history");}}
+  async function extractWithOcr(fileName:string,bytes:Uint8Array,password?:string,jobId?:string){
+    let session:Awaited<ReturnType<typeof createOcrSession>>|null=null;
+    try{
+      return await extractBankStatement(fileName,bytes,password,{ocrPage:async(page,pageNumber)=>{
+        session??=await createOcrSession(progress=>{
+          if(jobId)updateJob(jobId,job=>({...job,ocrProgress:Math.round(progress.progress*100),ocrEngine:progress.engine,updated:`OCR page ${progress.page} · ${progress.status}`}));
+        });
+        if(jobId)updateJob(jobId,job=>({...job,ocrEngine:session?.engine,updated:`OCR page ${pageNumber} · preparing`}));
+        return session.processPage(page,pageNumber);
+      }});
+    }finally{await session?.close();}
+  }
   function closePassword(){setPasswordJobId(null);setPdfPassword("");setPasswordError("");setUnlocking(false);}
   function openReview(job:Job){
     setPreviewPage(1);setReviewQuery("");setReviewDateFrom("");setReviewDateTo("");setReviewFlaggedOnly(false);setReviewView("summary");
@@ -171,7 +185,7 @@ export default function WorkspaceApp({currentUser}:{currentUser:WorkspaceUser}){
       const createResponse=await fetch("/api/conversions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({...base,sourceBytes:undefined})});
       if(!createResponse.ok){const payload=await createResponse.json().catch(()=>({}));setJobs(js=>js.filter(job=>job.id!==id));fingerprintsRef.current.delete(fingerprint);flash(payload.error||`Could not save ${file.name}`);continue;}
       try{
-        const result=await extractBankStatement(file.name,sourceBytes.slice());
+        const result=await extractWithOcr(file.name,sourceBytes.slice(),undefined,id);
         const rowCount=await applyExtraction(id,result);
         flash(rowCount?`${rowCount} transactions extracted from ${file.name}`:`No validated transactions found — routed to review`);
       }catch(error){
@@ -191,7 +205,7 @@ export default function WorkspaceApp({currentUser}:{currentUser:WorkspaceUser}){
     setUnlocking(true);setPasswordError("");
     updateJob(passwordJob.id,j=>({...j,status:"Processing",updated:"Unlocking…",warnings:["Opening password-protected PDF"]}));
     try{
-      const result=await extractBankStatement(passwordJob.sourceFileName||`${passwordJob.name}.pdf`,passwordJob.sourceBytes.slice(),pdfPassword);
+      const result=await extractWithOcr(passwordJob.sourceFileName||`${passwordJob.name}.pdf`,passwordJob.sourceBytes.slice(),pdfPassword,passwordJob.id);
       const rowCount=await applyExtraction(passwordJob.id,result);
       closePassword();flash(rowCount?`PDF unlocked · ${rowCount} transactions extracted`:`PDF unlocked · routed to review`);
     }catch(error){

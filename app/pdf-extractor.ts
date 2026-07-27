@@ -1,15 +1,27 @@
+import type { OcrPageProcessor } from "./ocr-types";
+
 export type ExtractedTransaction = {
   id: string; page: number; date: string; valueDate: string; narration: string; ref: string;
   debit: number; credit: number; balance: number; confidence: number;
   validation: "Valid" | "Review"; issue?: string; source?: string; accountBoundary?: boolean;
 };
-export type ExtractionResult = { rows: ExtractedTransaction[]; pages: number; bank: string; nativePages: number; scannedPages: number; warnings: string[] };
+export type ExtractionResult = {
+  rows: ExtractedTransaction[];
+  pages: number;
+  bank: string;
+  nativePages: number;
+  scannedPages: number;
+  ocrPages: number;
+  ocrEngine: string | null;
+  warnings: string[];
+};
 type PdfChunk = { str: string; transform: number[]; width?: number; height?: number };
 export type StatementTextChunk = { text: string; x: number; y: number; width: number };
 type Chunk = StatementTextChunk;
 type Line = { y: number; items: Chunk[]; text: string };
 type Header = { top:number; bottom:number; dateX:number; valueDateX?:number; narrationX?:number; refX?:number; debitX?:number; creditX?:number; balanceX?:number };
 type ParsedPage = { rows:ExtractedTransaction[]; warning:string; header:Header|null };
+type ExtractionOptions = {ocrPage?:OcrPageProcessor};
 
 const DATE_RE=/\b((?:0?[1-9]|[12]\d|3[01])\s*[\/-]\s*(?:0?[1-9]|1[0-2]|[A-Za-z]{3})\s*[\/-]\s*\d{2,4})\b/;
 const MONEY_RE=/-?\d[\d,]*\.\d{2}/g;
@@ -176,23 +188,59 @@ export function parseStatementPage(chunks:StatementTextChunk[],pageNo:number,pag
   return {rows:combinedRows,warning:"",header};
 }
 
-export async function extractBankStatement(fileName:string,data:Uint8Array,password?:string):Promise<ExtractionResult>{
+function scaledHeader(header:Header|null,fromWidth:number,toWidth:number){
+  if(!header||!fromWidth||Math.abs(fromWidth-toWidth)<1)return header;
+  const ratio=toWidth/fromWidth,scale=(value:number|undefined)=>value===undefined?undefined:value*ratio;
+  return {
+    top:header.top*ratio,bottom:header.bottom*ratio,dateX:header.dateX*ratio,
+    valueDateX:scale(header.valueDateX),narrationX:scale(header.narrationX),refX:scale(header.refX),
+    debitX:scale(header.debitX),creditX:scale(header.creditX),balanceX:scale(header.balanceX),
+  };
+}
+
+export async function extractBankStatement(fileName:string,data:Uint8Array,password?:string,options:ExtractionOptions={}):Promise<ExtractionResult>{
   const pdfjs=await import("pdfjs-dist/legacy/build/pdf.mjs");
   if(typeof window!=="undefined"){
     const workerModule=await import("pdfjs-dist/legacy/build/pdf.worker.mjs?url");
     pdfjs.GlobalWorkerOptions.workerSrc=workerModule.default;
   }
   const pdf=await pdfjs.getDocument({data,password}).promise;
-  let bank="Bank pending confirmation",nativePages=0,scannedPages=0,previousHeader:Header|null=null;const rows:ExtractedTransaction[]=[],warnings:string[]=[];
+  let bank="Bank pending confirmation",nativePages=0,scannedPages=0,ocrPages=0,ocrEngine:string|null=null,previousHeader:Header|null=null,previousHeaderWidth=0;const rows:ExtractedTransaction[]=[],warnings:string[]=[];
   try{
     for(let pageNo=1;pageNo<=pdf.numPages;pageNo++){
       const page=await pdf.getPage(pageNo),viewport=page.getViewport({scale:1}),content=await page.getTextContent();
-      const chunks=(content.items as PdfChunk[]).filter(i=>i.str?.trim()).map(i=>({text:clean(i.str),x:i.transform[4],y:i.transform[5],width:i.width||0}));
-      if(pageNo===1)bank=identifyBank(chunks.map(i=>i.text).join(" "),fileName);if(chunks.length<8){scannedPages++;warnings.push(`Page ${pageNo}: scan-only page requires OCR`);continue;}
-      nativePages++;const parsed=parseStatementPage(chunks,pageNo,viewport.width,fileName.replace(/\W+/g,"-").slice(0,36),previousHeader);if(parsed.header)previousHeader=parsed.header;rows.push(...parsed.rows);if(parsed.warning)warnings.push(parsed.warning);
+      let chunks=(content.items as PdfChunk[]).filter(i=>i.str?.trim()).map(i=>({text:clean(i.str),x:i.transform[4],y:i.transform[5],width:i.width||0}));
+      let pageWidth=viewport.width,ocrConfidence=0;
+      if(chunks.length<8){
+        scannedPages++;
+        if(!options.ocrPage){warnings.push(`Page ${pageNo}: scan-only page requires OCR`);continue;}
+        try{
+          const ocr=await options.ocrPage(page,pageNo);
+          chunks=ocr.chunks.map(item=>({text:clean(item.text),x:item.x,y:item.y,width:item.width}));
+          pageWidth=ocr.width;ocrConfidence=ocr.confidence;ocrPages++;ocrEngine=ocr.engine;
+          warnings.push(`Page ${pageNo}: OCR processed by ${ocr.engine} at ${Math.round(ocr.confidence)}% text confidence`);
+          warnings.push(...ocr.warnings.map(value=>`Page ${pageNo}: ${value}`));
+          if(chunks.length<8){warnings.push(`Page ${pageNo}: OCR did not recover enough text for transaction mapping`);continue;}
+        }catch(error){
+          warnings.push(`Page ${pageNo}: OCR failed — ${error instanceof Error?error.message:String(error)}`);
+          continue;
+        }
+      }else nativePages++;
+      if(pageNo===1||bank==="Bank pending confirmation")bank=identifyBank(chunks.map(i=>i.text).join(" "),fileName);
+      const prior=scaledHeader(previousHeader,previousHeaderWidth,pageWidth);
+      const parsed=parseStatementPage(chunks,pageNo,pageWidth,fileName.replace(/\W+/g,"-").slice(0,36),prior);
+      if(parsed.header){previousHeader=parsed.header;previousHeaderWidth=pageWidth;}
+      if(ocrConfidence)for(const row of parsed.rows){
+        row.confidence=Math.min(row.confidence,Math.max(55,Math.round(ocrConfidence)));
+        if(row.confidence<85){
+          row.validation="Review";
+          row.issue=clean(`${row.issue||""}; OCR text should be verified`).replace(/^; /,"");
+        }
+      }
+      rows.push(...parsed.rows);if(parsed.warning)warnings.push(parsed.warning);
     }
     reconcileRunningBalances(rows);
-    if(!rows.length&&nativePages)warnings.unshift("No transaction rows passed structural validation");return {rows,pages:pdf.numPages,bank,nativePages,scannedPages,warnings};
+    if(!rows.length&&(nativePages||ocrPages))warnings.unshift("No transaction rows passed structural validation");return {rows,pages:pdf.numPages,bank,nativePages,scannedPages,ocrPages,ocrEngine,warnings};
   }finally{
     await pdf.destroy();
   }

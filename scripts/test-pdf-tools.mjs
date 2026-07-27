@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { strFromU8, unzipSync } from "fflate";
 import { PDFDocument } from "pdf-lib";
 import { buildGeneralTableCsv, buildGeneralTablesCsvArchive } from "../app/general-csv-export.ts";
-import { extractGeneralPdfPage, flagStructuralFragments, mergeContinuousSections, normalizeGeneralPdfSections } from "../app/general-pdf-extractor.ts";
+import { extractGeneralPdf, extractGeneralPdfPage, flagStructuralFragments, mergeContinuousSections, normalizeGeneralPdfSections } from "../app/general-pdf-extractor.ts";
 import { detectSensitiveDocument, maskSensitiveValue } from "../app/general-pdf-privacy.ts";
 import { validExtractedTables } from "../app/general-pdf-validation.ts";
 import { saveEditedPdf } from "../app/pdf-editor.ts";
 import { livePdfUtilityIds, parsePageGroups, runPdfUtility } from "../app/pdf-utility-engine.ts";
+import { extractBankStatement } from "../app/pdf-extractor.ts";
+import { normalizePaddleLayoutResponse } from "../app/ocr-types.ts";
 
 const chunk=(text,x,y,width=Math.max(18,text.length*6))=>({text,x,y,width,height:10});
 const pageOne=extractGeneralPdfPage([
@@ -183,6 +185,61 @@ const pixelPng=new Uint8Array(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAA
 const [imagePdfUtility]=await runPdfUtility("image-pdf",[{name:"pixel.png",type:"image/png",bytes:pixelPng}],{outputName:"pixel"});
 assert.equal((await PDFDocument.load(imagePdfUtility.bytes)).getPageCount(),1);
 
+const normalizedPaddle=normalizePaddleLayoutResponse({
+  result:{
+    layoutParsingResults:[{
+      prunedResult:{
+        width:600,height:800,
+        overall_ocr_res:{
+          rec_texts:["Date","01/04/2025"],
+          rec_scores:[0.98,0.93],
+          rec_polys:[
+            [[20,60],[60,60],[60,75],[20,75]],
+            [[20,100],[85,100],[85,115],[20,115]],
+          ],
+        },
+        table_res_list:[{pred_html:"<table><tr><td>Date</td></tr></table>"}],
+      },
+    }],
+  },
+},1);
+assert.equal(normalizedPaddle.engine,"PaddleOCR PP-StructureV3");
+assert.equal(normalizedPaddle.chunks.length,2);
+assert.equal(normalizedPaddle.chunks[0].y,725,"Top-left OCR coordinates must become PDF-style bottom-left coordinates");
+assert.equal(Math.round(normalizedPaddle.confidence),96);
+assert.equal(normalizedPaddle.tableHtml.length,1);
+
+const scannedPdf=await PDFDocument.create();
+scannedPdf.addPage([600,800]);
+const scannedBytes=new Uint8Array(await scannedPdf.save());
+const ocrChunks=[
+  chunk("Date",20,720,35),chunk("Narration",100,720,65),chunk("Reference No",270,720,75),
+  chunk("Debit",360,720,40),chunk("Credit",430,720,40),chunk("Balance",500,720,50),
+  chunk("01/04/2025",20,680,65),chunk("UPI PAYMENT",100,680,90),chunk("UPI123456",270,680,70),
+  chunk("100.00",360,680,45),chunk("900.00",500,680,45),
+].map(value=>({...value,confidence:94}));
+const mockOcr=async(_page,page)=>({
+  page,width:600,height:800,confidence:82,engine:"Tesseract.js",
+  chunks:ocrChunks,tableHtml:[],warnings:["Synthetic OCR regression"],
+});
+const scannedBank=await extractBankStatement("synthetic-scan.pdf",scannedBytes.slice(),undefined,{ocrPage:mockOcr});
+assert.equal(scannedBank.scannedPages,1);
+assert.equal(scannedBank.ocrPages,1);
+assert.equal(scannedBank.ocrEngine,"Tesseract.js");
+assert.equal(scannedBank.rows.length,1,"OCR text geometry must enter the bank transaction parser");
+assert.equal(scannedBank.rows[0].date,"01/04/2025");
+assert.equal(scannedBank.rows[0].debit,100);
+assert.equal(scannedBank.rows[0].balance,900);
+assert.equal(scannedBank.rows[0].validation,"Review","OCR rows remain reviewable below the confidence threshold");
+assert.match(scannedBank.warnings.join(" "),/OCR processed by Tesseract\.js/);
+
+const scannedGeneral=await extractGeneralPdf(scannedBytes.slice(),undefined,{ocrPage:mockOcr});
+assert.equal(scannedGeneral.scannedPages,1);
+assert.equal(scannedGeneral.ocrPages,1);
+assert.equal(scannedGeneral.ocrEngine,"Tesseract.js");
+assert.ok(scannedGeneral.tables.some(section=>section.kind==="table"));
+assert.ok(scannedGeneral.tables.every(section=>section.reviewRequired||section.confidence>=88));
+
 console.log(JSON.stringify({
   pageOrderedExtraction:{sections:pageOrdered.length,sourcePages:2,secondaryStructuring:"passed",wrappedRows:"passed",flaggedTextFallback:true},
   structureReview:{fragmentedSections:fragments.sections.length,separateConfidence:true},
@@ -190,4 +247,5 @@ console.log(JSON.stringify({
   exports:{csvFiles:2,pdfToWord:"live extraction transcript"},
   sourcePageOperations:{pages:2,reordered:true,rotated:90},
   liveUtilities:{mergedPages:6,splitFiles:2,removedPages:1,rotated:180,reordered:true,text:true,word:true,csv:true,imageToPdf:true},
+  ocr:{paddleResponse:"normalized",bankRows:scannedBank.rows.length,generalSections:scannedGeneral.tables.length,reviewRequired:true},
 }));

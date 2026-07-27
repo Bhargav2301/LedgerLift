@@ -1,3 +1,5 @@
+import type { OcrPageProcessor } from "./ocr-types";
+
 export type GeneralPdfSectionKind="table"|"text";
 export type GeneralPdfFormulaColumn={id:string;columnIndex:number;formula:string};
 export type GeneralPdfTable={
@@ -21,6 +23,8 @@ export type GeneralPdfExtraction={
   pages:number;
   nativePages:number;
   scannedPages:number;
+  ocrPages:number;
+  ocrEngine:string|null;
   tables:GeneralPdfTable[];
   warnings:string[];
 };
@@ -28,6 +32,7 @@ export type GeneralPdfExtraction={
 type PdfChunk={str:string;transform:number[];width?:number;height?:number};
 type TextChunk={text:string;x:number;y:number;width:number;height?:number};
 type TextLine={y:number;items:TextChunk[];text:string};
+type ExtractionOptions={ocrPage?:OcrPageProcessor};
 
 const clean=(value:string)=>value.replace(/\s+/g," ").trim();
 const normalizedColumns=(columns:string[])=>columns.map(value=>clean(value).toLowerCase().replace(/[^a-z0-9]+/g," "));
@@ -420,22 +425,35 @@ export function extractGeneralPdfPage(chunks:TextChunk[],page:number){
   };
 }
 
-export async function extractGeneralPdf(data:Uint8Array,password?:string):Promise<GeneralPdfExtraction>{
+export async function extractGeneralPdf(data:Uint8Array,password?:string,options:ExtractionOptions={}):Promise<GeneralPdfExtraction>{
   const pdfjs=await import("pdfjs-dist/legacy/build/pdf.mjs");
   if(typeof window!=="undefined"){
     const workerModule=await import("pdfjs-dist/legacy/build/pdf.worker.mjs?url");
     pdfjs.GlobalWorkerOptions.workerSrc=workerModule.default;
   }
   const pdf=await pdfjs.getDocument({data,password}).promise;
-  const tables:GeneralPdfTable[]=[],warnings:string[]=[];let nativePages=0,scannedPages=0;
+  const tables:GeneralPdfTable[]=[],warnings:string[]=[];let nativePages=0,scannedPages=0,ocrPages=0,ocrEngine:string|null=null;
   try{
     for(let pageNo=1;pageNo<=pdf.numPages;pageNo++){
       const page=await pdf.getPage(pageNo),content=await page.getTextContent();
-      const chunks=(content.items as PdfChunk[]).filter(item=>item.str?.trim()).map(item=>({
+      let chunks=(content.items as PdfChunk[]).filter(item=>item.str?.trim()).map(item=>({
         text:item.str.trim(),x:item.transform[4],y:item.transform[5],width:item.width||0,height:item.height||Math.abs(item.transform[3]||0),
       }));
+      let pageConfidence:number|undefined;
       if(!chunks.length){
-        scannedPages++;warnings.push(`Page ${pageNo}: scan-only page requires OCR`);
+        scannedPages++;
+        if(options.ocrPage)try{
+          const ocr=await options.ocrPage(page,pageNo);
+          chunks=ocr.chunks.map(item=>({text:item.text,x:item.x,y:item.y,width:item.width,height:item.height}));
+          ocrPages++;ocrEngine=ocr.engine;pageConfidence=ocr.confidence;
+          warnings.push(`Page ${pageNo}: OCR processed by ${ocr.engine} at ${Math.round(ocr.confidence)}% text confidence`);
+          warnings.push(...ocr.warnings.map(value=>`Page ${pageNo}: ${value}`));
+          if(!chunks.length)warnings.push(`Page ${pageNo}: OCR returned no usable text`);
+        }catch(error){warnings.push(`Page ${pageNo}: OCR failed — ${error instanceof Error?error.message:String(error)}`);}
+        else warnings.push(`Page ${pageNo}: scan-only page requires OCR`);
+      }
+      else nativePages++;
+      if(!chunks.length){
         tables.push({
           id:`page-${pageNo}-scan`,page:pageNo,sourcePages:[pageNo],kind:"text",title:`Page ${pageNo} · OCR required`,
           columns:["Text"],rows:[[""]],text:"",confidence:0,cellConfidence:0,structureConfidence:0,reviewRequired:true,
@@ -443,12 +461,18 @@ export async function extractGeneralPdf(data:Uint8Array,password?:string):Promis
         });
         continue;
       }
-      nativePages++;
-      const result=extractGeneralPdfPage(chunks,pageNo);tables.push(...result.tables);warnings.push(...result.warnings);
+      const result=extractGeneralPdfPage(chunks,pageNo);
+      if(pageConfidence!==undefined)for(const section of result.tables){
+        section.cellConfidence=Math.min(section.cellConfidence??section.confidence,Math.round(pageConfidence));
+        section.confidence=Math.min(section.confidence,Math.max(50,Math.round(pageConfidence)));
+        section.reviewRequired=section.reviewRequired||pageConfidence<88;
+        if(pageConfidence<88)section.fallbackReason=[section.fallbackReason,"OCR text requires verification"].filter(Boolean).join(" · ");
+      }
+      tables.push(...result.tables);warnings.push(...result.warnings);
     }
     // PDF Tools presents extraction page by page. Keep page boundaries intact
     // instead of merging structurally similar tables across source pages.
     const fragmented=flagStructuralFragments(tables);
-    return {pages:pdf.numPages,nativePages,scannedPages,tables:fragmented.sections,warnings:[...warnings,...fragmented.warnings]};
+    return {pages:pdf.numPages,nativePages,scannedPages,ocrPages,ocrEngine,tables:fragmented.sections,warnings:[...warnings,...fragmented.warnings]};
   }finally{await pdf.destroy();}
 }

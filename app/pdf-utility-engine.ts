@@ -7,6 +7,7 @@ import { buildGeneralPdfDocx } from "./general-docx-export.ts";
 import { extractGeneralPdf } from "./general-pdf-extractor.ts";
 import type { PdfEditorPage } from "./pdf-editor.ts";
 import { saveEditedPdf } from "./pdf-editor.ts";
+import type { OcrPageProcessor } from "./ocr-types.ts";
 
 export type PdfUtilityInput={name:string;type:string;bytes:Uint8Array};
 export type PdfUtilityOutput={name:string;bytes:Uint8Array;mime:string;summary:string};
@@ -16,6 +17,7 @@ export type PdfUtilityOptions={
   imageFormat?:"png"|"jpg";
   rotation?:90|180|270;
   pages?:PdfEditorPage[];
+  ocrPage?:OcrPageProcessor;
 };
 
 export const livePdfUtilityIds=new Set([
@@ -87,8 +89,8 @@ async function repackPdf(input:PdfUtilityInput){
   return [{name:`${safeName(input.name)}_repacked.pdf`,bytes,mime:"application/pdf",summary:`Lossless repack · ${percent>0?`${percent}% smaller`:"size preserved"}`}];
 }
 
-async function pdfToText(input:PdfUtilityInput){
-  const extraction=await extractGeneralPdf(input.bytes.slice());
+async function pdfToText(input:PdfUtilityInput,ocrPage?:OcrPageProcessor){
+  const extraction=await extractGeneralPdf(input.bytes.slice(),undefined,{ocrPage});
   const pages=Array.from({length:extraction.pages},(_,offset)=>{
     const page=offset+1,sections=extraction.tables.filter(section=>(section.sourcePages?.[0]||section.page)===page);
     const content=sections.map(section=>section.kind==="table"?[section.columns,...section.rows].map(row=>row.join("\t")).join("\n"):section.text||section.rows.map(row=>row.join("\t")).join("\n")).filter(Boolean).join("\n\n");
@@ -97,15 +99,15 @@ async function pdfToText(input:PdfUtilityInput){
   return [{name:`${safeName(input.name)}.txt`,bytes:strToU8(`\uFEFF${pages}`),mime:"text/plain;charset=utf-8",summary:`${extraction.pages} pages · ${extraction.scannedPages} scan-only`}];
 }
 
-async function pdfToCsv(input:PdfUtilityInput){
-  const extraction=await extractGeneralPdf(input.bytes.slice()),tables=extraction.tables.filter(section=>section.kind==="table");
+async function pdfToCsv(input:PdfUtilityInput,ocrPage?:OcrPageProcessor){
+  const extraction=await extractGeneralPdf(input.bytes.slice(),undefined,{ocrPage}),tables=extraction.tables.filter(section=>section.kind==="table");
   if(!tables.length)throw new Error("No reliable tables were found. Use PDF to Text for narrative-only documents.");
   if(tables.length===1)return [{name:`${safeName(input.name)}_table.csv`,bytes:buildGeneralTableCsv(tables[0]),mime:"text/csv;charset=utf-8",summary:`1 table · ${tables[0].rows.length} rows`}];
   return [{name:`${safeName(input.name)}_tables.zip`,bytes:buildGeneralTablesCsvArchive(input.name,tables),mime:"application/zip",summary:`${tables.length} CSV tables`}];
 }
 
-async function pdfToWord(input:PdfUtilityInput){
-  const extraction=await extractGeneralPdf(input.bytes.slice()),bytes=buildGeneralPdfDocx(input.name,extraction.tables);
+async function pdfToWord(input:PdfUtilityInput,ocrPage?:OcrPageProcessor){
+  const extraction=await extractGeneralPdf(input.bytes.slice(),undefined,{ocrPage}),bytes=buildGeneralPdfDocx(input.name,extraction.tables);
   return [{name:`${safeName(input.name)}_extracted.docx`,bytes,mime:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",summary:`Extraction transcript · ${extraction.pages} source pages`}];
 }
 
@@ -160,9 +162,9 @@ export async function runPdfUtility(id:string,inputs:PdfUtilityInput[],options:P
     if(!options.pages?.length)throw new Error("Load and arrange at least one source page");
     return [{name:`${safeName(input.name)}_reordered.pdf`,bytes:await saveEditedPdf(input.bytes.slice(),options.pages),mime:"application/pdf",summary:`${options.pages.length} pages · arranged order`}];
   }
-  if(id==="pdf-text")return pdfToText(input);
-  if(id==="pdf-csv")return pdfToCsv(input);
-  if(id==="pdf-word")return pdfToWord(input);
+  if(id==="pdf-text")return pdfToText(input,options.ocrPage);
+  if(id==="pdf-csv")return pdfToCsv(input,options.ocrPage);
+  if(id==="pdf-word")return pdfToWord(input,options.ocrPage);
   if(id==="pdf-image")return pdfToImages(input,options.imageFormat||"png");
   throw new Error("This utility is not live yet");
 }

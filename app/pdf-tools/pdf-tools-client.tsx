@@ -8,6 +8,7 @@ import { extractGeneralPdf, normalizeGeneralPdfSections, type GeneralPdfExtracti
 import { detectSensitiveDocument, maskSensitiveValue, type SensitiveDocumentFinding } from "../general-pdf-privacy";
 import { loadPdfEditorPages, saveEditedPdf, type PdfEditorPage } from "../pdf-editor";
 import { livePdfUtilityIds, pdfPageCount, runPdfUtility, type PdfUtilityInput, type PdfUtilityOutput } from "../pdf-utility-engine";
+import { createOcrSession } from "../browser-ocr";
 
 type PdfDocument={
   id:string;name:string;sourceFileName:string;fingerprint:string;pages:number;nativePages:number;scannedPages:number;
@@ -103,13 +104,17 @@ function PdfUtilitiesWorkbench({category,currentUser}:{category:Exclude<PdfToolM
     if(!selectedIsLive){setNotice(`${selected.name} is still planned because its production engine is not configured.`);return;}
     if(!files.length){setNotice(`Add at least one ${selected.accepts} file first.`);return;}
     setProcessing(true);setNotice("");
+    let ocrSession:Awaited<ReturnType<typeof createOcrSession>>|null=null;
     try{
-      const results=await runPdfUtility(selected.id,files.map(item=>item.input),{outputName,pageRanges,imageFormat,rotation,pages:editorPages});
+      const results=await runPdfUtility(selected.id,files.map(item=>item.input),{outputName,pageRanges,imageFormat,rotation,pages:editorPages,ocrPage:async(page,pageNumber)=>{
+        ocrSession??=await createOcrSession(progress=>setNotice(`OCR page ${progress.page} · ${progress.status} · ${Math.round(progress.progress*100)}%`));
+        return ocrSession.processPage(page,pageNumber);
+      }});
       const ready=results.map((result,index)=>({...result,id:`result-${Date.now()}-${index}`,tool:selected.name}));
       setOutputs(ready);setSaved(current=>[...ready,...current].slice(0,12));
       setNotice(`${ready.length} downloadable result${ready.length===1?" is":"s are"} ready. Processing stayed in this browser session.`);
     }catch(reason){setNotice(reason instanceof Error?reason.message:"Conversion failed");}
-    finally{setProcessing(false);}
+    finally{await ocrSession?.close();setProcessing(false);}
   }
   function removeSaved(id:string){setSaved(current=>current.filter(item=>item.id!==id));setOutputs(current=>current.filter(item=>item.id!==id));setNotice("Session result removed.");}
   function downloadOutput(output:SavedUtilityOutput){download(output.bytes,output.name,output.mime);setNotice(`${output.name} downloaded.`);}
@@ -192,6 +197,7 @@ export default function PdfToolsClient({currentUser}:{currentUser:CurrentUser}){
   const [retainSource,setRetainSource]=useState(false),[pendingUpload,setPendingUpload]=useState<PendingUpload|null>(null);
   const [revealedSensitive,setRevealedSensitive]=useState<Set<string>>(new Set());
   const [contentQuery,setContentQuery]=useState(""),[contentFilter,setContentFilter]=useState<ContentFilter>("all"),[pageFilter,setPageFilter]=useState(0);
+  const [ocrProgress,setOcrProgress]=useState("");
   const extractInput=useRef<HTMLInputElement>(null),attachInput=useRef<HTMLInputElement>(null);
   const sensitiveHidden=Boolean(active?.sensitive&&!revealedSensitive.has(active.id));
   const tableSections=active?.tables.filter(section=>section.kind==="table")||[];
@@ -267,12 +273,16 @@ export default function PdfToolsClient({currentUser}:{currentUser:CurrentUser}){
     const file=event.target.files?.[0];event.target.value="";if(!file)return;
     if(file.size>50*1024*1024){setError("PDFs must be 50 MB or smaller");return;}
     setBusy("extract");setError("");
+    let ocrSession:Awaited<ReturnType<typeof createOcrSession>>|null=null;
     try{
       const bytes=new Uint8Array(await file.arrayBuffer()),hash=await fingerprint(bytes);
-      const result=await extractGeneralPdf(bytes.slice()),findings=detectSensitiveDocument(result.tables),pending={file,bytes,hash,result,findings};
+      const result=await extractGeneralPdf(bytes.slice(),undefined,{ocrPage:async(page,pageNumber)=>{
+        ocrSession??=await createOcrSession(progress=>setOcrProgress(`Page ${progress.page}: ${progress.status} · ${Math.round(progress.progress*100)}% · ${progress.engine}`));
+        return ocrSession.processPage(page,pageNumber);
+      }}),findings=detectSensitiveDocument(result.tables),pending={file,bytes,hash,result,findings};
       if(findings.length){setPendingUpload(pending);await prepareSource(file,bytes);return;}
       await persistExtraction(pending);
-    }catch(reason){setError(reason instanceof Error?reason.message:"PDF extraction failed");}finally{setBusy("");}
+    }catch(reason){setError(reason instanceof Error?reason.message:"PDF extraction failed");}finally{await ocrSession?.close();setBusy("");setOcrProgress("");}
   }
   async function confirmSensitiveUpload(){
     if(!pendingUpload)return;setBusy("sensitive-save");setError("");
@@ -404,7 +414,7 @@ export default function PdfToolsClient({currentUser}:{currentUser:CurrentUser}){
     <aside className="sidebar"><div className="brand"><span className="brand-mark">LL</span><span>LedgerLift</span></div><nav aria-label="PDF tools navigation"><Link className="nav-item" href="/">Bank statements</Link><button className="nav-item active">PDF tools</button><Link className="nav-item" href="/settings">Settings</Link>{currentUser.role==="admin"?<Link className="nav-item" href="/admin">Admin</Link>:null}</nav><div className="sidebar-note"><div><strong>Workspace isolated</strong><span>General PDF content stays inside {currentUser.workspaceName} and never enters bank-statement normalization.</span></div></div><div className="firm-switch"><span className="avatar">{initials(currentUser.workspaceName)}</span><span><strong>{currentUser.workspaceName}</strong><small>{currentUser.role} workspace</small></span></div></aside>
     <main className="main"><header className="topbar"><div className="crumb">Workspace / <strong>PDF tools</strong></div><div className="top-actions"><span className="user-email">{currentUser.email}</span><span className="avatar light">{initials(currentUser.name)}</span></div></header>
       <section className="content pdf-tools-content">
-        <div className="page-heading pdf-tools-heading"><div><p className="eyebrow">GENERAL DOCUMENT WORKSPACE</p><h1>Extract, convert, organize, and protect</h1><p>Use source-safe extraction and the utilities marked Live. Planned cards remain disabled until their production engines are validated.</p></div>{workspaceMode==="extract"?<button className="primary" onClick={()=>extractInput.current?.click()} disabled={!!busy}><input ref={extractInput} type="file" accept="application/pdf,.pdf" hidden onChange={uploadForExtraction}/><input ref={attachInput} type="file" accept="application/pdf,.pdf" hidden onChange={attachSourcePreview}/>{busy==="extract"?"Extracting text…":"Upload PDF"}</button>:null}</div>
+        <div className="page-heading pdf-tools-heading"><div><p className="eyebrow">GENERAL DOCUMENT WORKSPACE</p><h1>Extract, convert, organize, and protect</h1><p>Use source-safe extraction and the utilities marked Live. Planned cards remain disabled until their production engines are validated.</p>{ocrProgress?<small className="ocr-live-progress" role="status">{ocrProgress}</small>:null}</div>{workspaceMode==="extract"?<button className="primary" onClick={()=>extractInput.current?.click()} disabled={!!busy}><input ref={extractInput} type="file" accept="application/pdf,.pdf" hidden onChange={uploadForExtraction}/><input ref={attachInput} type="file" accept="application/pdf,.pdf" hidden onChange={attachSourcePreview}/>{busy==="extract"?(ocrProgress?"Running OCR…":"Extracting text…"):"Upload PDF"}</button>:null}</div>
         <nav className="pdf-workspace-tabs" aria-label="PDF tool groups">{(["extract","convert","organize","security"] as PdfToolMode[]).map(mode=><button key={mode} className={workspaceMode===mode?"active":""} aria-pressed={workspaceMode===mode} onClick={()=>setWorkspaceMode(mode)}>{mode[0].toUpperCase()+mode.slice(1)}</button>)}</nav>
         {workspaceMode==="extract"?<>
         <div className="pdf-scope-notice"><strong>Source-content editing is disabled</strong><span>Corrections apply only to extracted table transcription. The PDF export can only reorder or rotate original pages; it cannot alter text, images, signatures, or identifiers.</span></div>
@@ -412,11 +422,11 @@ export default function PdfToolsClient({currentUser}:{currentUser:CurrentUser}){
         <section className="pdf-capability-strip" aria-label="PDF tool capability status">
           <article><span className="pdf-capability-status live">Live</span><strong>General documents</strong><small>Tables and page-ordered text from invoices, ledgers, and reports.</small></article>
           <article><span className="pdf-capability-status live">Live</span><strong>CSV table export</strong><small>Copy or correct extracted tables and export them individually or together.</small></article>
-          <article><span className="pdf-capability-status planned">Planned</span><strong>OCR for scans</strong><small>Scan-only pages remain flagged for review until an OCR engine is integrated.</small></article>
+          <article><span className="pdf-capability-status live">Live</span><strong>OCR for scans</strong><small>Scan-only pages use PaddleOCR when configured, with a private browser fallback and mandatory review for uncertain text.</small></article>
           <article><span className="pdf-capability-status planned">Planned</span><strong>Batch conversion</strong><small>The workspace queue exists, but multi-file general conversion is not enabled yet.</small></article>
         </section>
         {error?<div className="settings-alert error" role="alert">{error}<button onClick={()=>setError("")} aria-label="Dismiss error">×</button></div>:null}
-        <div className="pdf-extract-layout"><section className="pdf-document-list"><button className="pdf-upload-row" onClick={()=>extractInput.current?.click()} disabled={!!busy}><strong>{busy==="extract"?"Reading every page…":"Upload a general PDF"}</strong><span>Machine-readable text and tables are extracted in source-page order. Scan-only pages are clearly flagged for OCR review.</span></button>
+        <div className="pdf-extract-layout"><section className="pdf-document-list"><button className="pdf-upload-row" onClick={()=>extractInput.current?.click()} disabled={!!busy}><strong>{busy==="extract"?(ocrProgress?"Recognizing scanned pages…":"Reading every page…"):"Upload a general PDF"}</strong><span>Native text is used first. Scan-only pages are recognized automatically and remain reviewable in source-page order.</span></button>
           <label className="pdf-retention-choice"><input type="checkbox" checked={retainSource} onChange={event=>setRetainSource(event.target.checked)}/><span><strong>Keep source PDF for comparison</strong><small>Workspace-isolated and deletable anytime. Leave off for session-only preview.</small></span></label>
           <div className="pdf-list-head"><strong>Saved extractions</strong><span>{documents.length}</span></div>
           {documents.map(document=><button className={active?.id===document.id?"active":""} key={document.id} onClick={()=>void openDocument(document)}><strong>{document.name}</strong><span>{document.pages} pages · {document.tables.filter(item=>item.kind==="table").length} tables · {document.status}</span><em>{document.sensitive?"Sensitive":document.sourceStored?"Source retained":"Extraction only"}</em></button>)}

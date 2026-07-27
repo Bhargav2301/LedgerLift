@@ -38,7 +38,10 @@ test("live and planned status is explicit without fake conversion results",()=>{
   assert.match(source,/Planned tools remain disabled/);
   assert.match(source,/Engine not available/);
   assert.match(source,/Processing stayed in this browser session/);
-  assert.match(source,/Scan-only pages remain flagged for review until an OCR engine is integrated/);
+  assert.match(source,/OCR for scans/);
+  assert.match(source,/PaddleOCR when configured/);
+  assert.match(source,/private browser fallback/);
+  assert.match(source,/Recognizing scanned pages/);
   assert.match(source,/multi-file general conversion is not enabled yet/);
   assert.doesNotMatch(source,/Mock result/);
   assert.doesNotMatch(source,/Download is intentionally disabled/);

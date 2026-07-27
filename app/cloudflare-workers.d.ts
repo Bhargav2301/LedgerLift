@@ -10,5 +10,7 @@ declare module "cloudflare:workers" {
     LEDGERLIFT_BOOTSTRAP_WORKSPACE_NAME?: string;
     LEDGERLIFT_APP_ENV?: "development"|"staging"|"production";
     LEDGERLIFT_RELEASE?: string;
+    PADDLEOCR_BASE_URL?: string;
+    PADDLEOCR_AUTH_TOKEN?: string;
   };
 }
