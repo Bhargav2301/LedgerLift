@@ -4,7 +4,7 @@ import { auditEvents, pdfDocuments, pdfExportEvents } from "../../../db/schema";
 import { memberSession } from "../member-session";
 import { enforceRateLimit, operationalLog, rejectOversizedRequest } from "../../production-controls";
 
-const formats=new Set(["pdf","csv"]);
+const formats=new Set(["pdf","csv","xlsx","docx","txt"]);
 const statuses=new Set(["completed","failed"]);
 
 export async function GET(){
@@ -25,7 +25,7 @@ export async function POST(request:Request){
   const [document]=await db.select({id:pdfDocuments.id}).from(pdfDocuments).where(and(eq(pdfDocuments.id,documentId),eq(pdfDocuments.workspaceId,session.member.workspaceId))).limit(1);
   if(!document)return Response.json({error:"PDF document was not found in this workspace"},{status:404});
   const id=crypto.randomUUID(),rowCount=Math.max(0,Number(payload.rowCount)||0);
-  await db.insert(pdfExportEvents).values({id,workspaceId:session.member.workspaceId,actorUserId:session.member.id,actorEmail:session.member.email,documentId,fileName,format:format as "pdf"|"csv",rowCount,status:status as "completed"|"failed"});
+  await db.insert(pdfExportEvents).values({id,workspaceId:session.member.workspaceId,actorUserId:session.member.id,actorEmail:session.member.email,documentId,fileName,format:format as "pdf"|"csv"|"xlsx"|"docx"|"txt",rowCount,status:status as "completed"|"failed"});
   await db.insert(auditEvents).values({actorEmail:session.member.email,action:`pdf_export.${status}`,targetType:"pdf_document",targetId:documentId,metadata:JSON.stringify({id,fileName,format,rowCount})});
   operationalLog(`pdf_export.${status}`,status==="completed"?"info":"warn",{actor:session.member.email,workspaceId:session.member.workspaceId,documentId,format,rowCount});
   return Response.json({export:{id,fileName,documentId,format,rowCount,status,actorEmail:session.member.email,createdAt:new Date().toISOString()}},{status:201});

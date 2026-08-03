@@ -16,15 +16,11 @@ function tableXml(columns:string[],rows:string[][]){
 export function buildGeneralPdfDocx(documentName:string,tables:GeneralPdfTable[]){
   const sections=materializeGeneralPdfSections(tables);
   const body=[
-    paragraph(documentName,"Title",{bold:true,color:"143F35",size:34}),
-    paragraph(`Unified editable extraction · ${sections.length} section${sections.length===1?"":"s"}`,"Subtitle",{color:"627968",size:19}),
     ...sections.flatMap(section=>{
-      const pages=section.sourcePages||[section.page],source=pages.length===1?`Source page ${pages[0]}`:`Source pages ${pages[0]}–${pages.at(-1)}`;
-      const content=[
+      const genericTitle=/^(?:page\s+\d+(?:\s*·.*)?|table\s+\d+|unstructured text)$/i.test(section.title.trim());
+      const content=genericTitle?[]:[
         paragraph(section.title,"Heading1",{bold:true,color:"143F35",size:26,keepNext:true}),
-        paragraph(`${source} · ${section.cellConfidence??section.confidence}% cell confidence · ${section.structureConfidence??section.confidence}% structure confidence${section.reviewRequired?" · Review required":""}`,"Meta",{color:section.reviewRequired?"9A621A":"627968",size:18,keepNext:true}),
       ];
-      if(section.fallbackReason)content.push(paragraph(`Review note: ${section.fallbackReason}`,"ReviewNote",{color:"7A4B10",size:18,keepNext:true}));
       if(section.kind==="text"){
         const text=section.text||section.rows.map(row=>row[0]||"").join("\n");
         content.push(...text.split(/\n+/).filter(Boolean).map(value=>paragraph(value)));

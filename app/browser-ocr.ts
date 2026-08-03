@@ -22,6 +22,9 @@ type OcrSession = {
   processPage: OcrPageProcessor;
   close(): Promise<void>;
 };
+type OcrSessionOptions = {
+  documentType?: "bank-statement" | "general-document";
+};
 
 const MAX_IMAGE_SIDE = 3200;
 
@@ -156,6 +159,7 @@ async function createPaddleSession(
 
 async function createTesseractSession(
   onProgress?: (value: OcrPageProgress) => void,
+  options: OcrSessionOptions = {},
 ): Promise<OcrSession> {
   const Tesseract = await import("tesseract.js");
   let currentPage = 1;
@@ -174,7 +178,10 @@ async function createTesseractSession(
     },
   );
   await worker.setParameters({
-    tessedit_pageseg_mode: Tesseract.PSM.AUTO,
+    tessedit_pageseg_mode:
+      options.documentType === "bank-statement"
+        ? Tesseract.PSM.SINGLE_COLUMN
+        : Tesseract.PSM.AUTO,
     preserve_interword_spaces: "1",
     user_defined_dpi: "216",
   });
@@ -216,7 +223,8 @@ async function createTesseractSession(
 
 export async function createOcrSession(
   onProgress?: (value: OcrPageProgress) => void,
+  options: OcrSessionOptions = {},
 ): Promise<OcrSession> {
   if (await paddleAvailable()) return createPaddleSession(onProgress);
-  return createTesseractSession(onProgress);
+  return createTesseractSession(onProgress, options);
 }

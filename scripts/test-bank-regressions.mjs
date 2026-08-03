@@ -28,7 +28,7 @@ for(const label of ["BALANCE","BALANCE AMOUNT","BALANCE AMT","AVAILABLE BALANCE"
 assert.doesNotMatch("DEPOSIT",DEBIT_HEADER_RE);
 assert.equal(identifyBank("CANARA BANK Account 9999999999999","statement.pdf"),"Canara Bank");
 assert.equal(
-  identifyBank("Ujjivan Small Finance Bank Limited UPI/CR/123/ICICI BANK","business-statement.pdf"),
+  identifyBank("Ujjivan Small Finance Bank Limited UPI/CR/123/ICICI BANK","Vajram statement.pdf"),
   "Ujjivan Small Finance Bank",
   "The issuer must outrank counterparty-bank names inside transaction narration",
 );

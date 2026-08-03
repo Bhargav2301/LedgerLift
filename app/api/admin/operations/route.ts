@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { auditEvents, conversions, exportEvents, pdfExportEvents, users, workspaces } from "../../../../db/schema";
 import { enforceRateLimit, operationalLog, runtimeInfo } from "../../../production-controls";
+import { parseTimestamp } from "../../../time";
 import { getChatGPTUser } from "../../../chatgpt-auth";
 import { bootstrapOrFindMember } from "../../../directory";
 
@@ -31,14 +32,14 @@ export async function GET(){
   const workspaceHealth=workspaceRows.map(workspace=>{
     const workspaceUsers=userRows.filter(user=>user.workspaceId===workspace.id),workspaceConversions=conversionRows.filter(item=>item.workspaceId===workspace.id),workspaceExports=exportRows.filter(item=>item.workspaceId===workspace.id),workspacePdfExports=pdfExportRows.filter(item=>item.workspaceId===workspace.id);
     const cutoff=now-workspace.retentionDays*86400000;
-    return {id:workspace.id,name:workspace.name,status:workspace.status,retentionDays:workspace.retentionDays,users:workspaceUsers.length,activeUsers:workspaceUsers.filter(user=>user.status==="active").length,conversions:workspaceConversions.length,needsReview:workspaceConversions.filter(item=>item.status==="Needs review").length,failed:workspaceConversions.filter(item=>item.status==="Failed"||item.status==="Password required").length,exports:workspaceExports.length+workspacePdfExports.length,eligibleForCleanup:workspaceConversions.filter(item=>item.lifecycle==="archived"&&new Date(item.updatedAt).getTime()<=cutoff).length};
+    return {id:workspace.id,name:workspace.name,status:workspace.status,retentionDays:workspace.retentionDays,users:workspaceUsers.length,activeUsers:workspaceUsers.filter(user=>user.status==="active").length,conversions:workspaceConversions.length,needsReview:workspaceConversions.filter(item=>item.status==="Needs review").length,failed:workspaceConversions.filter(item=>item.status==="Failed"||item.status==="Password required").length,exports:workspaceExports.length+workspacePdfExports.length,eligibleForCleanup:workspaceConversions.filter(item=>item.lifecycle==="archived"&&(parseTimestamp(item.updatedAt)?.getTime()??Number.POSITIVE_INFINITY)<=cutoff).length};
   });
   const totalRows=conversionRows.reduce((sum,item)=>sum+jsonArray(item.rowsJson).length,0);
   const metrics={users:userRows.length,activeUsers:userRows.filter(user=>user.status==="active").length,workspaces:workspaceRows.length,conversions:conversionRows.length,processing:conversionRows.filter(item=>item.status==="Processing").length,needsReview:conversionRows.filter(item=>item.status==="Needs review").length,failed:conversionRows.filter(item=>item.status==="Failed"||item.status==="Password required").length,exports:exportRows.length+pdfExportRows.length,exportRows:[...exportRows,...pdfExportRows].reduce((sum,item)=>sum+item.rowCount,0),totalRows};
   const exceptions=conversionRows.filter(item=>["Needs review","Failed","Password required"].includes(item.status)).slice(0,20).map(item=>({...item,rows:jsonArray(item.rowsJson).length,warnings:jsonArray(item.warningsJson),rowsJson:undefined,warningsJson:undefined}));
   const recent=conversionRows.slice(0,10).map(item=>({...item,rows:jsonArray(item.rowsJson).length,warnings:jsonArray(item.warningsJson),rowsJson:undefined,warningsJson:undefined}));
   const audit=auditRows.map(event=>{let metadata:unknown={};try{metadata=JSON.parse(event.metadata);}catch{}return {...event,metadata};});
-  const runtime=await runtimeInfo(),lastBackupAt=lastBackupRows[0]?.createdAt||null,backupAgeHours=lastBackupAt?Math.max(0,(Date.now()-new Date(lastBackupAt).getTime())/3600000):null;
+  const runtime=await runtimeInfo(),lastBackupAt=lastBackupRows[0]?.createdAt||null,lastBackupTime=parseTimestamp(lastBackupAt)?.getTime(),backupAgeHours=lastBackupTime===undefined?null:Math.max(0,(Date.now()-lastBackupTime)/3600000);
   const readiness={...runtime,database:"Connected",service:"Operational",rateLimiting:"Active",lastBackupAt,backupStatus:backupAgeHours===null?"Not created":backupAgeHours<=168?"Current":"Overdue"};
   operationalLog("operations.dashboard_retrieved","info",{actor:session.member.email,...runtime,exceptions:exceptions.length});
   return Response.json({metrics,workspaceHealth,exceptions,recent,audit,readiness,generatedAt:new Date().toISOString()});

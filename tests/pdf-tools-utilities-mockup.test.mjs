@@ -6,15 +6,17 @@ const source=fs.readFileSync(new URL("../app/pdf-tools/pdf-tools-client.tsx",imp
 const engine=fs.readFileSync(new URL("../app/pdf-utility-engine.ts",import.meta.url),"utf8");
 const styles=fs.readFileSync(new URL("../app/upgrades.css",import.meta.url),"utf8");
 
-test("PDF tools expose grouped Extract, Convert, Organize, and Security navigation",()=>{
-  assert.match(source,/\["extract","convert","organize","security"\]/);
+test("PDF tools separate Detection and Extraction before Convert, Organize, and Security",()=>{
+  assert.match(source,/\["detect","extract","convert","organize","security"\]/);
+  assert.match(source,/PDF Detection/);
+  assert.match(source,/PDF Extraction/);
   assert.match(source,/pdf-workspace-tabs/);
   assert.match(source,/aria-label="PDF tool groups"/);
 });
 
 test("conversion prototype includes all requested from-PDF and to-PDF tools",()=>{
   for(const label of [
-    "PDF to Word","PDF to PowerPoint","PDF to Image","PDF to CSV","PDF to Text",
+    "PDF to Word","PDF to Excel","PDF to PowerPoint","PDF to Image","PDF to CSV","PDF to Text",
     "PDF to Google Sheets","Push to Accounting","Word to PDF","Excel to PDF",
     "PowerPoint to PDF","Image to PDF",
   ])assert.match(source,new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")));
@@ -49,19 +51,31 @@ test("live and planned status is explicit without fake conversion results",()=>{
 
 test("first live utility slice has real byte-processing functions",()=>{
   for(const id of [
-    "pdf-word","pdf-image","pdf-csv","pdf-text","image-pdf","merge-pdf",
+    "pdf-word","pdf-excel","pdf-image","pdf-csv","pdf-text","image-pdf","merge-pdf",
     "split-pdf","compress-pdf","rotate-pdf","remove-pages","reorder-pdf",
   ])assert.match(engine,new RegExp(`"${id}"`));
   assert.match(engine,/PDFDocument\.load/);
   assert.match(engine,/output\.copyPages/);
   assert.match(engine,/parsePageGroups/);
   assert.match(engine,/buildGeneralPdfDocx/);
+  assert.match(engine,/buildGeneralPdfWorkbook/);
   assert.match(engine,/buildGeneralTablesCsvArchive/);
   assert.match(engine,/page\.render/);
   assert.match(engine,/embedPng/);
   assert.match(engine,/saveEditedPdf/);
   assert.match(source,/runPdfUtility/);
   assert.match(source,/downloadOutput/);
+});
+
+test("password protection, unlocking, and permanent visual redaction are live browser-local utilities",()=>{
+  for(const id of ["protect-pdf","unlock-pdf","redact-pdf"])assert.match(engine,new RegExp(`"${id}"`));
+  assert.match(source,/Local security processing/);
+  assert.match(source,/never saved with session results/);
+  assert.match(source,/type="password"/);
+  assert.match(source,/AES-256 protected copy/);
+  assert.match(source,/PdfRedactionEditor/);
+  assert.match(source,/authorized to change its security or content/);
+  assert.doesNotMatch(source,/Planned security engines/);
 });
 
 test("utility grid uses responsive LedgerLift cards and right-hand detail panel",()=>{

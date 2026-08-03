@@ -30,6 +30,20 @@ rg -q 'GlobalWorkerOptions\.workerSrc' "${client_assets}"/*.js || {
   exit 66
 }
 
+qpdf_wasm_assets=("${client_assets}"/qpdf-*.wasm)
+[[ -e "${qpdf_wasm_assets[0]}" ]] || {
+  echo "Missing bundled qpdf security WebAssembly runtime." >&2
+  exit 66
+}
+rg -l -q 'qpdf worker requires qpdfJsUrl' "${client_assets}"/*.js >/dev/null || {
+  echo "Missing bundled qpdf browser worker." >&2
+  exit 66
+}
+rg -q 'qpdf-.*\.wasm' "${client_assets}"/*.js || {
+  echo "Client bundle does not reference the qpdf WebAssembly runtime." >&2
+  exit 66
+}
+
 node --input-type=module - "${worker}" "${hosting}" <<'NODE'
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
@@ -45,4 +59,4 @@ if (!worker.default || typeof worker.default.fetch !== "function") {
 }
 NODE
 
-echo "Validated Sites artifact: server entry, hosting manifest, and PDF.js browser worker are present."
+echo "Validated Sites artifact: server entry, hosting manifest, PDF.js worker, and qpdf security runtime are present."

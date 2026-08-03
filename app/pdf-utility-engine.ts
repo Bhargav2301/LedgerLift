@@ -4,10 +4,14 @@ import { strToU8, zipSync } from "fflate";
 import { PDFDocument, degrees } from "pdf-lib";
 import { buildGeneralTablesCsvArchive, buildGeneralTableCsv } from "./general-csv-export.ts";
 import { buildGeneralPdfDocx } from "./general-docx-export.ts";
+import { buildGeneralPdfWorkbook } from "./general-excel-export.ts";
+import { hasInvoiceSections } from "./invoice-extractor.ts";
 import { extractGeneralPdf } from "./general-pdf-extractor.ts";
 import type { PdfEditorPage } from "./pdf-editor.ts";
 import { saveEditedPdf } from "./pdf-editor.ts";
 import type { OcrPageProcessor } from "./ocr-types.ts";
+import { inspectPdfSecurity, protectPdfBytes, protectedPdfName, unlockPdfBytes, unlockedPdfName } from "./pdf-security.ts";
+import { redactPdfBytes, type PdfRedactionBox, type PdfRedactionStyle } from "./pdf-redaction.ts";
 
 export type PdfUtilityInput={name:string;type:string;bytes:Uint8Array};
 export type PdfUtilityOutput={name:string;bytes:Uint8Array;mime:string;summary:string};
@@ -18,11 +22,15 @@ export type PdfUtilityOptions={
   rotation?:90|180|270;
   pages?:PdfEditorPage[];
   ocrPage?:OcrPageProcessor;
+  password?:string;
+  redactions?:PdfRedactionBox[];
+  redactionStyle?:PdfRedactionStyle;
 };
 
 export const livePdfUtilityIds=new Set([
-  "pdf-word","pdf-image","pdf-csv","pdf-text","image-pdf",
+  "pdf-word","pdf-excel","pdf-image","pdf-csv","pdf-text","image-pdf",
   "merge-pdf","split-pdf","compress-pdf","rotate-pdf","remove-pages","reorder-pdf",
+  "protect-pdf","unlock-pdf","redact-pdf",
 ]);
 
 const safeName=(value:string)=>value.replace(/\.[^.]+$/,"").replace(/[^a-z0-9._-]+/gi,"_").replace(/^_+|_+$/g,"")||"document";
@@ -145,7 +153,7 @@ async function imagesToPdf(inputs:PdfUtilityInput[],outputName:string){
 
 export async function pdfPageCount(input:PdfUtilityInput){
   if(!/pdf/i.test(input.type)&&!/\.pdf$/i.test(input.name))return 1;
-  const pdf=await PDFDocument.load(input.bytes,{ignoreEncryption:false});return pdf.getPageCount();
+  return (await inspectPdfSecurity(input.bytes)).pages;
 }
 
 export async function runPdfUtility(id:string,inputs:PdfUtilityInput[],options:PdfUtilityOptions={}):Promise<PdfUtilityOutput[]>{
@@ -158,11 +166,29 @@ export async function runPdfUtility(id:string,inputs:PdfUtilityInput[],options:P
   if(id==="remove-pages")return removePages(input,options.pageRanges||"");
   if(id==="rotate-pdf")return rotatePdf(input,options.rotation||90);
   if(id==="compress-pdf")return repackPdf(input);
+  if(id==="protect-pdf"){
+    const bytes=await protectPdfBytes(input.bytes.slice(),options.password||"");
+    return [{name:protectedPdfName(input.name),bytes,mime:"application/pdf",summary:"AES-256 password protection · processed locally"}];
+  }
+  if(id==="unlock-pdf"){
+    const bytes=await unlockPdfBytes(input.bytes.slice(),options.password||"");
+    const pages=(await inspectPdfSecurity(bytes)).pages;
+    return [{name:unlockedPdfName(input.name),bytes,mime:"application/pdf",summary:`Password removed · ${pages} page${pages===1?"":"s"}`}];
+  }
+  if(id==="redact-pdf"){
+    const bytes=await redactPdfBytes(input.bytes.slice(),options.redactions||[],options.redactionStyle||"black");
+    return [{name:`${safeName(input.name)}_redacted.pdf`,bytes,mime:"application/pdf",summary:`${options.redactions?.length||0} permanent redaction area${options.redactions?.length===1?"":"s"} · flattened output`}];
+  }
   if(id==="reorder-pdf"){
     if(!options.pages?.length)throw new Error("Load and arrange at least one source page");
     return [{name:`${safeName(input.name)}_reordered.pdf`,bytes:await saveEditedPdf(input.bytes.slice(),options.pages),mime:"application/pdf",summary:`${options.pages.length} pages · arranged order`}];
   }
   if(id==="pdf-text")return pdfToText(input,options.ocrPage);
+  if(id==="pdf-excel"){
+    const extraction=await extractGeneralPdf(input.bytes.slice(),undefined,{ocrPage:options.ocrPage});
+    const documentKind=hasInvoiceSections(extraction.tables)?"invoice":extraction.tables.some(section=>section.fallbackReason?.includes("Mirrored financial statement columns"))?"financial statement":"document";
+    return [{name:`${safeName(input.name)}.xlsx`,bytes:buildGeneralPdfWorkbook(safeName(input.name),extraction.tables),mime:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",summary:`${extraction.tables.length} structured ${documentKind} section${extraction.tables.length===1?"":"s"} · ${extraction.ocrPages?"OCR-assisted":"native text"}`}];
+  }
   if(id==="pdf-csv")return pdfToCsv(input,options.ocrPage);
   if(id==="pdf-word")return pdfToWord(input,options.ocrPage);
   if(id==="pdf-image")return pdfToImages(input,options.imageFormat||"png");

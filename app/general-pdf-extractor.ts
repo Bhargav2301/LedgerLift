@@ -1,6 +1,11 @@
-import type { OcrPageProcessor } from "./ocr-types";
+import {
+  normalizeOcrPageCoordinates,
+  type OcrPageProcessor,
+} from "./ocr-types.ts";
+import { invoiceSections } from "./invoice-extractor.ts";
 
 export type GeneralPdfSectionKind="table"|"text";
+export type InvoiceSectionRole="header"|"items"|"totals"|"notes";
 export type GeneralPdfFormulaColumn={id:string;columnIndex:number;formula:string};
 export type GeneralPdfTable={
   id:string;
@@ -18,6 +23,7 @@ export type GeneralPdfTable={
   fallbackReason?:string;
   formulaColumns?:GeneralPdfFormulaColumn[];
   inferredHeaders?:boolean;
+  invoiceRole?:InvoiceSectionRole;
 };
 export type GeneralPdfExtraction={
   pages:number;
@@ -32,6 +38,18 @@ export type GeneralPdfExtraction={
 type PdfChunk={str:string;transform:number[];width?:number;height?:number};
 type TextChunk={text:string;x:number;y:number;width:number;height?:number};
 type TextLine={y:number;items:TextChunk[];text:string};
+type SpatialLedgerLayout={
+  numericRights:number[];
+  splitX:number;
+  statementTitle:string;
+  leftLabel:string;
+  rightLabel:string;
+};
+type MirroredFinancialHeader={
+  statementTitle:string;
+  leftLabel:string;
+  rightLabel:string;
+};
 type ExtractionOptions={ocrPage?:OcrPageProcessor};
 
 const clean=(value:string)=>value.replace(/\s+/g," ").trim();
@@ -44,8 +62,9 @@ const headerTerms=new Set([
 ]);
 const repairableWrappedWords=new Set([
   "administrator","administrators","assignment","assignments","attempt","attempts","completion","completions",
-  "description","descriptions","information","intervention","interventions","management","particulars",
-  "recommendation","recommendations","reference","transaction","transactions","withdrawal","withdrawals",
+  "description","descriptions","information","intervention","interventions","maintanance","maintenance","management",
+  "miscellaneous","miscelleneous","particulars","pharmaceuticals","processing","professional","recommendation","recommendations",
+  "reference","remuneration","transaction","transactions","withdrawal","withdrawals",
 ]);
 
 export function normalizeGeneralPdfSections(value:GeneralPdfTable[]){
@@ -85,6 +104,97 @@ function groupLines(chunks:TextChunk[]){
     line.text=clean(line.items.map(item=>item.text).join(" "));
     return line;
   });
+}
+
+function isAmountToken(value:string){
+  const normalized=clean(value).replace(/\s+/g,"");
+  return /^(?:\(-\))?[-+]?\d[\d,]*(?:\.\d*)?$/.test(normalized)
+    &&(/[.,]/.test(normalized)||normalized.startsWith("(-)"));
+}
+
+function isAmountContinuation(value:string){
+  return /^\d{1,2}$/.test(clean(value));
+}
+
+function clusteredPositions(values:number[],tolerance=9){
+  const clusters:{x:number;count:number}[]=[];
+  for(const value of [...values].sort((a,b)=>a-b)){
+    const cluster=clusters.find(item=>Math.abs(item.x-value)<=tolerance);
+    if(cluster){
+      cluster.x=(cluster.x*cluster.count+value)/(cluster.count+1);
+      cluster.count++;
+    }else clusters.push({x:value,count:1});
+  }
+  return clusters;
+}
+
+function positionCombinations<T>(values:T[],size:number,start=0,prefix:T[]=[]):T[][]{
+  if(prefix.length===size)return [prefix];
+  const combinations:T[][]=[];
+  for(let index=start;index<=values.length-(size-prefix.length);index++){
+    combinations.push(...positionCombinations(values,size,index+1,[...prefix,values[index]]));
+  }
+  return combinations;
+}
+
+function mirroredFinancialHeader(chunks:TextChunk[]):MirroredFinancialHeader|null{
+  const text=clean(chunks.map(item=>item.text).join(" "));
+  if(!/\bprevious\s+year\b/i.test(text)||!/\bcurrent\s+year\b/i.test(text))return null;
+  if(/\bliabilities\b/i.test(text)&&/\bassets\b/i.test(text)){
+    return {statementTitle:"Balance Sheet",leftLabel:"Liabilities",rightLabel:"Assets"};
+  }
+  if((text.match(/\bparticulars\b/gi)||[]).length>=2){
+    const statementTitle=/\btrading\s+account\b/i.test(text)
+      ?"Trading Account and Profit & Loss"
+      :/\bprofit\s+and\s+loss\b/i.test(text)?"Profit & Loss":"Financial Statement";
+    return {statementTitle,leftLabel:"Debit particulars",rightLabel:"Credit particulars"};
+  }
+  return null;
+}
+
+function inferSpatialLedgerLayout(chunks:TextChunk[],header:MirroredFinancialHeader):SpatialLedgerLayout|null{
+  const positions=chunks.filter(item=>isAmountToken(item.text)).map(item=>item.x+item.width);
+  const clusters=clusteredPositions(positions).filter(item=>item.count>=2);
+  if(clusters.length<6)return null;
+  const candidates=positionCombinations(clusters,6).map(candidate=>{
+    const sorted=[...candidate].sort((a,b)=>a.x-b.x);
+    const offsets=[sorted[3].x-sorted[0].x,sorted[4].x-sorted[1].x,sorted[5].x-sorted[2].x];
+    const average=offsets.reduce((sum,value)=>sum+value,0)/offsets.length;
+    const mirrorPenalty=offsets.reduce((sum,value)=>sum+Math.abs(value-average),0);
+    const support=sorted.reduce((sum,value)=>sum+value.count,0);
+    return {sorted,score:mirrorPenalty-support*.25,average,mirrorPenalty};
+  }).filter(candidate=>candidate.average>150&&candidate.mirrorPenalty<42).sort((a,b)=>a.score-b.score);
+  const selected=candidates[0]?.sorted;
+  if(!selected)return null;
+  const numericRights=selected.map(item=>item.x);
+  return {...header,numericRights,splitX:(numericRights[2]+numericRights[3])/2};
+}
+
+function inferSpatialLedgerLayouts(pages:TextChunk[][]){
+  const layouts=Array<SpatialLedgerLayout|null>(pages.length).fill(null);
+  const starts=pages.map((chunks,index)=>({index,header:mirroredFinancialHeader(chunks)}))
+    .filter(item=>item.header) as {index:number;header:MirroredFinancialHeader}[];
+  for(const [position,start] of starts.entries()){
+    const end=starts[position+1]?.index??pages.length;
+    const layout=inferSpatialLedgerLayout(pages.slice(start.index,end).flat(),start.header);
+    if(!layout)continue;
+    for(let index=start.index;index<end;index++)layouts[index]=layout;
+  }
+  return layouts;
+}
+
+function repeatedFinancialHeaderText(pages:TextChunk[][]){
+  const appearances=new Map<string,Set<number>>();
+  pages.forEach((chunks,pageIndex)=>{
+    const maxY=Math.max(0,...chunks.map(item=>item.y)),threshold=maxY-200;
+    for(const item of chunks){
+      const key=clean(item.text).toLowerCase();
+      if(item.y<threshold||key.length<3||isAmountToken(key))continue;
+      if(!appearances.has(key))appearances.set(key,new Set());
+      appearances.get(key)!.add(pageIndex);
+    }
+  });
+  return new Set([...appearances].filter(([,pageIndexes])=>pageIndexes.size>=2).map(([key])=>key));
 }
 
 function splitEmbeddedColumns(value:string){
@@ -135,6 +245,7 @@ function looksLikeHeader(values:string[],next:string[]=[]){
 
 function repairWrappedValue(value:string){
   let repaired=clean(value).replace(/\b(\d{1,3}(?:,\d{3})*,\d{1,2})\s+(\d{1,2})\b/g,"$1$2");
+  repaired=repaired.replace(/\b(\d[\d,]*\.\d?)\s+(\d{1,2})\b/g,"$1$2");
   repaired=repaired
     .replace(/\bC\s+F\s*(\d+)\b/g,"CF$1")
     .replace(/\bW\s+S\s*(\d+)\b/g,"WS$1")
@@ -238,6 +349,128 @@ function reconstructAnchoredRows(group:TableLine[]){
   return logical;
 }
 
+type SpatialSideRow={y:number;lastY:number;cells:string[]};
+
+function closestSpatialColumn(item:TextChunk,anchors:number[]){
+  const right=item.x+item.width;
+  let target=-1,distance=Number.POSITIVE_INFINITY;
+  anchors.forEach((anchor,index)=>{
+    const next=Math.abs(right-anchor);
+    if(next<distance){distance=next;target=index;}
+  });
+  return distance<=13?target:-1;
+}
+
+function mappedSpatialSide(line:TextLine,anchors:number[]){
+  const cells=["","","",""],signs:string[]=[];
+  const descriptionStart=anchors[0]+3,descriptionEnd=anchors[1]-5;
+  for(const item of line.items){
+    const value=clean(item.text);
+    if(!value)continue;
+    if(value==="(-)"){signs.push(value);continue;}
+    if(isAmountToken(value)||isAmountContinuation(value)){
+      const index=closestSpatialColumn(item,anchors);
+      if(index>=0){
+        const column=index===0?0:index===1?2:3;
+        cells[column]=clean(`${cells[column]} ${value}`);
+        continue;
+      }
+    }
+    if(/[A-Za-z]/.test(value)&&item.x>=descriptionStart&&item.x<descriptionEnd){
+      cells[1]=clean(`${cells[1]} ${value}`);
+    }
+  }
+  if(signs.length){
+    const firstAmount=[0,2,3].find(column=>cells[column]);
+    if(firstAmount!==undefined)cells[firstAmount]=clean(`${signs.join(" ")} ${cells[firstAmount]}`);
+  }
+  return cells;
+}
+
+function appendSpatialAmount(previous:string,value:string){
+  const left=clean(previous),right=clean(value);
+  if(!left)return right;
+  if(needsSpatialAmountContinuation(left)&&/^\d{1,2}(?:\.\d{1,2})?$/.test(right))return `${left}${right}`;
+  return repairWrappedValue(`${left} ${right}`);
+}
+
+function needsSpatialAmountContinuation(value:string){
+  const normalized=clean(value).replace(/^\(-\)\s*/,"").replace(/\s+/g,"");
+  return /\.\d?$/.test(normalized)||/,\d{1,2}$/.test(normalized);
+}
+
+function spatialSideRows(lines:TextLine[],anchors:number[]){
+  const rows:SpatialSideRow[]=[];
+  for(const line of lines){
+    const cells=mappedSpatialSide(line,anchors);
+    const description=cells[1];
+    if(!cells.some(Boolean))continue;
+    if(!cells[0]&&!cells[2]&&!cells[3]&&/^(?:previous year|current year|liabilities|assets)$/i.test(description))continue;
+    const previous=rows.at(-1),gap=previous?previous.lastY-line.y:Number.POSITIVE_INFINITY;
+    const numericColumns=[0,2,3].filter(column=>cells[column]);
+    const continuationOnly=numericColumns.length>0&&numericColumns.every(column=>/^\d{1,2}(?:\.\d{1,2})?$/.test(cells[column]));
+    if(previous&&gap<=13&&continuationOnly&&numericColumns.every(column=>needsSpatialAmountContinuation(previous.cells[column]||""))){
+      numericColumns.forEach(column=>{previous.cells[column]=appendSpatialAmount(previous.cells[column],cells[column]);});
+      if(description)previous.cells[1]=repairWrappedValue(`${previous.cells[1]} ${description}`);
+      previous.lastY=line.y;
+      continue;
+    }
+    const hasAmount=numericColumns.length>0;
+    const previousHasAmount=Boolean(previous&&[0,2,3].some(column=>previous.cells[column]));
+    const explicitNewHeading=previousHasAmount&&/^(?:TO|BY)\b/i.test(description);
+    if(!hasAmount&&previous&&gap<=15&&!explicitNewHeading){
+      if(description)previous.cells[1]=repairWrappedValue(`${previous.cells[1]} ${description}`);
+      previous.lastY=line.y;
+      continue;
+    }
+    rows.push({y:line.y,lastY:line.y,cells:cells.map(repairWrappedValue)});
+  }
+  return rows;
+}
+
+function spatialLedgerTable(lines:TextLine[],page:number,layout:SpatialLedgerLayout):DetectedTable|null{
+  const numericLines=lines.filter(line=>line.items.some(item=>isAmountToken(item.text)
+    &&closestSpatialColumn(item,layout.numericRights)>=0));
+  const numericCount=numericLines.reduce((count,line)=>count+line.items.filter(item=>isAmountToken(item.text)
+    &&closestSpatialColumn(item,layout.numericRights)>=0).length,0);
+  if(numericLines.length<2||numericCount<4)return null;
+  const top=Math.max(...numericLines.map(line=>line.y))+48,bottom=Math.min(...numericLines.map(line=>line.y))-18;
+  const candidates=lines.filter(line=>line.y<=top&&line.y>=bottom);
+  const left=spatialSideRows(candidates,layout.numericRights.slice(0,3));
+  const right=spatialSideRows(candidates,layout.numericRights.slice(3,6));
+  if(!left.length&&!right.length)return null;
+  const rows:string[][]=[];let leftIndex=0,rightIndex=0;
+  while(leftIndex<left.length||rightIndex<right.length){
+    const leftRow=left[leftIndex],rightRow=right[rightIndex];
+    if(leftRow&&rightRow&&Math.abs(leftRow.y-rightRow.y)<=4){
+      rows.push([...leftRow.cells,...rightRow.cells]);leftIndex++;rightIndex++;
+    }else if(leftRow&&(!rightRow||leftRow.y>rightRow.y)){
+      rows.push([...leftRow.cells,"","","",""]);leftIndex++;
+    }else if(rightRow){
+      rows.push(["","","","",...rightRow.cells]);rightIndex++;
+    }
+  }
+  const usedLines=candidates.filter(line=>{
+    const leftCells=mappedSpatialSide(line,layout.numericRights.slice(0,3));
+    const rightCells=mappedSpatialSide(line,layout.numericRights.slice(3,6));
+    return leftCells.some(Boolean)||rightCells.some(Boolean);
+  });
+  return {
+    table:{
+      id:`page-${page}-financial-statement`,page,sourcePages:[page],kind:"table",title:layout.statementTitle,
+      columns:[
+        `${layout.leftLabel} · Previous year`,layout.leftLabel,`${layout.leftLabel} · Current year`,`${layout.leftLabel} · Total`,
+        `${layout.rightLabel} · Previous year`,layout.rightLabel,`${layout.rightLabel} · Current year`,`${layout.rightLabel} · Total`,
+      ],
+      rows:rows.filter(row=>row.some(Boolean)),
+      confidence:92,cellConfidence:94,structureConfidence:92,reviewRequired:false,inferredHeaders:false,
+      fallbackReason:"Mirrored financial statement columns reconstructed from page-family amount boundaries",
+    },
+    lines:usedLines,
+    topY:usedLines[0]?.y||0,
+  };
+}
+
 function pageTables(lines:TextLine[],page:number){
   const groups:TableLine[][]=[];let current:TableLine[]=[];
   const flush=()=>{
@@ -320,6 +553,35 @@ function secondaryStructure(lines:TextLine[],page:number){
   return null;
 }
 
+function directKeyValueStructure(lines:TextLine[],page:number,index:number){
+  const pairs:{lines:TextLine[];row:string[]}[]=[];
+  for(const line of lines){
+    const match=line.text.match(/^([^:]{2,80}):\s*(.+)$/);
+    if(match&&/[A-Za-z]/.test(match[1])){
+      pairs.push({lines:[line],row:[clean(match[1]),repairWrappedValue(match[2])]});
+      continue;
+    }
+    const colon=line.items.find(item=>clean(item.text)===":");
+    if(!colon)continue;
+    const field=clean(line.items.filter(item=>item.x<colon.x).map(item=>item.text).join(" "));
+    if(!/[A-Za-z]/.test(field))continue;
+    const sameLine=clean(line.items.filter(item=>item.x>colon.x+2).map(item=>item.text).join(" "));
+    const nearby=sameLine?null:lines.filter(candidate=>candidate!==line&&Math.abs(candidate.y-line.y)<=5)
+      .map(candidate=>({candidate,value:clean(candidate.items.filter(item=>item.x>colon.x+2).map(item=>item.text).join(" "))}))
+      .filter(item=>item.value).sort((a,b)=>Math.abs(a.candidate.y-line.y)-Math.abs(b.candidate.y-line.y))[0];
+    const value=sameLine||nearby?.value||"";
+    if(value)pairs.push({lines:nearby?[line,nearby.candidate]:[line],row:[field,repairWrappedValue(value)]});
+  }
+  if(pairs.length<3)return null;
+  const table=tableFromRows(
+    [["Field","Value"],...pairs.map(pair=>pair.row)],page,index,90,
+    "Key/value fields reconstructed from repeated explicit labels",
+  );
+  table.title=`Page ${page} · Key/value details`;
+  table.reviewRequired=false;
+  return {table,lines:[...new Set(pairs.flatMap(pair=>pair.lines))],topY:pairs[0]?.lines[0]?.y||0} satisfies DetectedTable;
+}
+
 function textSectionsFromLines(lines:TextLine[],consumed:Set<TextLine>,page:number){
   const groups:TextLine[][]=[];let current:TextLine[]=[];
   const flush=()=>{if(current.some(line=>line.text))groups.push(current);current=[];};
@@ -375,6 +637,38 @@ export function mergeContinuousSections(value:GeneralPdfTable[]){
   return merged;
 }
 
+function repairSpatialPageBoundaries(value:GeneralPdfTable[]){
+  const sections=value.map(section=>({...section,rows:section.rows.map(row=>[...row])}));
+  let previous:GeneralPdfTable|undefined;
+  for(const section of sections){
+    if(section.kind!=="table"||!section.fallbackReason?.includes("Mirrored financial statement columns")){
+      continue;
+    }
+    if(previous&&previous.title===section.title){
+      while(section.rows.length){
+        const first=section.rows[0],populated=first.map((cell,index)=>({cell,index})).filter(item=>item.cell);
+        if(populated.length!==1)break;
+        const {cell,index}=populated[0];
+        const prior=[...previous.rows].reverse().find(row=>row[index]);
+        if(!prior)break;
+        if((index===1||index===5)&&prior[index]){
+          prior[index]=repairWrappedValue(`${prior[index]} ${cell}`);
+          section.rows.shift();
+          continue;
+        }
+        if([0,2,3,4,6,7].includes(index)&&/^\d{1,2}$/.test(cell)&&/\.\d?$/.test(prior[index]||"")){
+          prior[index]=appendSpatialAmount(prior[index],cell);
+          section.rows.shift();
+          continue;
+        }
+        break;
+      }
+    }
+    previous=section;
+  }
+  return sections;
+}
+
 export function flagStructuralFragments(value:GeneralPdfTable[]){
   const sections=normalizeGeneralPdfSections(value).map(section=>({...section}));
   const byPage=new Map<number,number[]>();
@@ -397,11 +691,15 @@ export function flagStructuralFragments(value:GeneralPdfTable[]){
   return {sections,warnings};
 }
 
-export function extractGeneralPdfPage(chunks:TextChunk[],page:number){
-  const lines=groupLines(chunks),detectedTables=pageTables(lines,page);
+export function extractGeneralPdfPage(chunks:TextChunk[],page:number,spatialLayout?:SpatialLedgerLayout|null){
+  const lines=groupLines(chunks);
+  const spatialTable=spatialLayout?spatialLedgerTable(lines,page,spatialLayout):null;
+  const detectedTables=spatialTable?[spatialTable]:pageTables(lines,page);
   if(detectedTables.length){
     const consumed=new Set(detectedTables.flatMap(item=>item.lines));
-    const sections=[...detectedTables,...textSectionsFromLines(lines,consumed,page)].sort((a,b)=>b.topY-a.topY).map(item=>item.table);
+    const keyValues=directKeyValueStructure(lines.filter(line=>!consumed.has(line)),page,detectedTables.length);
+    if(keyValues)keyValues.lines.forEach(line=>consumed.add(line));
+    const sections=[...detectedTables,...(keyValues?[keyValues]:[]),...textSectionsFromLines(lines,consumed,page)].sort((a,b)=>b.topY-a.topY).map(item=>item.table);
     return {tables:sections,warnings:[] as string[]};
   }
   const inferred=secondaryStructure(lines,page);
@@ -434,25 +732,49 @@ export async function extractGeneralPdf(data:Uint8Array,password?:string,options
   const pdf=await pdfjs.getDocument({data,password}).promise;
   const tables:GeneralPdfTable[]=[],warnings:string[]=[];let nativePages=0,scannedPages=0,ocrPages=0,ocrEngine:string|null=null;
   try{
+    const pageChunks:TextChunk[][]=[],ocrConfidence=new Map<number,number>(),blankPages=new Set<number>();
     for(let pageNo=1;pageNo<=pdf.numPages;pageNo++){
-      const page=await pdf.getPage(pageNo),content=await page.getTextContent();
+      const page=await pdf.getPage(pageNo),viewport=page.getViewport({scale:1}),content=await page.getTextContent();
       let chunks=(content.items as PdfChunk[]).filter(item=>item.str?.trim()).map(item=>({
         text:item.str.trim(),x:item.transform[4],y:item.transform[5],width:item.width||0,height:item.height||Math.abs(item.transform[3]||0),
       }));
-      let pageConfidence:number|undefined;
       if(!chunks.length){
+        const operators=await page.getOperatorList();
+        const imageOperators=new Set([
+          pdfjs.OPS.paintImageXObject,
+          pdfjs.OPS.paintJpegXObject,
+          pdfjs.OPS.paintInlineImageXObject,
+          pdfjs.OPS.paintImageMaskXObject,
+        ].filter(value=>Number.isFinite(value)));
+        if(!operators.fnArray.some(value=>imageOperators.has(value))){
+          blankPages.add(pageNo);
+          warnings.push(`Page ${pageNo}: blank print page skipped`);
+          pageChunks.push([]);
+          continue;
+        }
         scannedPages++;
         if(options.ocrPage)try{
           const ocr=await options.ocrPage(page,pageNo);
-          chunks=ocr.chunks.map(item=>({text:item.text,x:item.x,y:item.y,width:item.width,height:item.height}));
-          ocrPages++;ocrEngine=ocr.engine;pageConfidence=ocr.confidence;
+          const normalizedOcr=normalizeOcrPageCoordinates(ocr,viewport.width,viewport.height);
+          chunks=normalizedOcr.chunks.map(item=>({text:item.text,x:item.x,y:item.y,width:item.width,height:item.height}));
+          ocrPages++;ocrEngine=ocr.engine;ocrConfidence.set(pageNo,ocr.confidence);
           warnings.push(`Page ${pageNo}: OCR processed by ${ocr.engine} at ${Math.round(ocr.confidence)}% text confidence`);
           warnings.push(...ocr.warnings.map(value=>`Page ${pageNo}: ${value}`));
           if(!chunks.length)warnings.push(`Page ${pageNo}: OCR returned no usable text`);
         }catch(error){warnings.push(`Page ${pageNo}: OCR failed — ${error instanceof Error?error.message:String(error)}`);}
         else warnings.push(`Page ${pageNo}: scan-only page requires OCR`);
-      }
-      else nativePages++;
+      }else nativePages++;
+      pageChunks.push(chunks);
+    }
+    const spatialLayouts=inferSpatialLedgerLayouts(pageChunks);
+    const repeatedHeaderText=spatialLayouts.some(Boolean)?repeatedFinancialHeaderText(pageChunks):new Set<string>();
+    for(let pageIndex=0;pageIndex<pageChunks.length;pageIndex++){
+      const pageNo=pageIndex+1,sourceChunks=pageChunks[pageIndex];
+      const maxY=Math.max(0,...sourceChunks.map(item=>item.y)),headerThreshold=maxY-200;
+      const chunks=spatialLayouts[pageIndex]
+        ?sourceChunks.filter(item=>item.y<headerThreshold||!repeatedHeaderText.has(clean(item.text).toLowerCase()))
+        :sourceChunks;
+      if(blankPages.has(pageNo))continue;
       if(!chunks.length){
         tables.push({
           id:`page-${pageNo}-scan`,page:pageNo,sourcePages:[pageNo],kind:"text",title:`Page ${pageNo} · OCR required`,
@@ -461,7 +783,7 @@ export async function extractGeneralPdf(data:Uint8Array,password?:string,options
         });
         continue;
       }
-      const result=extractGeneralPdfPage(chunks,pageNo);
+      const result=extractGeneralPdfPage(chunks,pageNo,spatialLayouts[pageIndex]),pageConfidence=ocrConfidence.get(pageNo);
       if(pageConfidence!==undefined)for(const section of result.tables){
         section.cellConfidence=Math.min(section.cellConfidence??section.confidence,Math.round(pageConfidence));
         section.confidence=Math.min(section.confidence,Math.max(50,Math.round(pageConfidence)));
@@ -472,7 +794,8 @@ export async function extractGeneralPdf(data:Uint8Array,password?:string,options
     }
     // PDF Tools presents extraction page by page. Keep page boundaries intact
     // instead of merging structurally similar tables across source pages.
-    const fragmented=flagStructuralFragments(tables);
-    return {pages:pdf.numPages,nativePages,scannedPages,ocrPages,ocrEngine,tables:fragmented.sections,warnings:[...warnings,...fragmented.warnings]};
+    const fragmented=flagStructuralFragments(repairSpatialPageBoundaries(tables));
+    const invoice=invoiceSections(fragmented.sections);
+    return {pages:pdf.numPages,nativePages,scannedPages,ocrPages,ocrEngine,tables:invoice||fragmented.sections,warnings:[...warnings,...fragmented.warnings,...(invoice?["Invoice layout detected; header, items, totals and notes were structured for accounting export"]:[])]};
   }finally{await pdf.destroy();}
 }

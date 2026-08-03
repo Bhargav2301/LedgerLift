@@ -21,9 +21,10 @@ export async function GET() {
   const session = await memberSession();
   if ("error" in session) return session.error;
   const config = await configuration();
+  const configured = Boolean(config.baseUrl && config.token);
   return Response.json({
-    configured: Boolean(config.baseUrl),
-    engine: config.baseUrl ? "PaddleOCR PP-StructureV3" : "Tesseract.js browser fallback",
+    configured,
+    engine: configured ? "PaddleOCR PP-StructureV3" : "Tesseract.js browser fallback",
     retention: "none",
   });
 }
@@ -42,9 +43,9 @@ export async function POST(request: Request) {
   );
   if (rate instanceof Response) return rate;
   const config = await configuration();
-  if (!config.baseUrl) {
+  if (!config.baseUrl || !config.token) {
     return Response.json(
-      { error: "The managed PaddleOCR service is not configured" },
+      { error: "The managed PaddleOCR service is not securely configured" },
       { status: 503 },
     );
   }
@@ -68,7 +69,7 @@ export async function POST(request: Request) {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        ...(config.token ? { authorization: `Bearer ${config.token}` } : {}),
+        authorization: `Bearer ${config.token}`,
       },
       body: JSON.stringify({
         file: imageBase64,

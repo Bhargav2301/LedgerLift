@@ -73,8 +73,13 @@ export async function PATCH(request:Request){
   const [owned]=await db.select().from(pdfDocuments).where(and(eq(pdfDocuments.workspaceId,session.member.workspaceId),eq(pdfDocuments.id,id))).limit(1);
   if(!owned)return Response.json({error:"PDF document was not found in this workspace"},{status:404});
   const correctionMode=payload.correctionMode==="transcription-only";
+  const reviewComplete=payload.reviewComplete===true;
+  if(correctionMode&&reviewComplete)return Response.json({error:"Save corrections before completing review"},{status:400});
   if(correctionMode&&payload.tables!==undefined&&!validTranscriptionCorrection(safeJson(owned.tablesJson),payload.tables)){
     return Response.json({error:"Only existing table headers and cells can be corrected. Page text and table structure cannot be changed."},{status:400});
+  }
+  if(reviewComplete&&(owned.status==="Failed"||!validExtractedTables(safeJson(owned.tablesJson)))){
+    return Response.json({error:"A failed or empty extraction cannot be marked reviewed"},{status:400});
   }
   const updates:Record<string,unknown>={updatedAt:sql`CURRENT_TIMESTAMP`};
   if(payload.name!==undefined){const name=String(payload.name).trim().slice(0,180);if(!name)return Response.json({error:"Document name is required"},{status:400});updates.name=name;}
@@ -84,13 +89,15 @@ export async function PATCH(request:Request){
   if(payload.sensitiveKinds!==undefined&&Array.isArray(payload.sensitiveKinds))updates.sensitiveKindsJson=JSON.stringify(payload.sensitiveKinds.map(String).slice(0,10));
   if(payload.cellConfidence!==undefined)updates.cellConfidence=Math.max(0,Math.min(100,Number(payload.cellConfidence)||0));
   if(payload.structureConfidence!==undefined)updates.structureConfidence=Math.max(0,Math.min(100,Number(payload.structureConfidence)||0));
+  if(correctionMode){updates.reviewedAt=null;updates.reviewedBy="";}
+  if(reviewComplete){updates.reviewedAt=sql`CURRENT_TIMESTAMP`;updates.reviewedBy=session.member.email;updates.status="Ready";}
   await db.update(pdfDocuments).set(updates).where(and(eq(pdfDocuments.workspaceId,session.member.workspaceId),eq(pdfDocuments.id,id)));
   await db.insert(auditEvents).values({
     actorEmail:session.member.email,
-    action:correctionMode?"pdf_document.transcription_corrected":"pdf_document.updated",
+    action:reviewComplete?"pdf_document.review_completed":correctionMode?"pdf_document.transcription_corrected":"pdf_document.updated",
     targetType:"pdf_document",
     targetId:id,
-    metadata:correctionMode?JSON.stringify({scope:"existing_table_headers_and_cells"}):"{}",
+    metadata:reviewComplete?JSON.stringify({reviewedBy:session.member.email}):correctionMode?JSON.stringify({scope:"existing_table_headers_and_cells",reviewInvalidated:true}):"{}",
   });
   const [updated]=await db.select().from(pdfDocuments).where(and(eq(pdfDocuments.workspaceId,session.member.workspaceId),eq(pdfDocuments.id,id))).limit(1);
   return Response.json({document:serialize(updated)});

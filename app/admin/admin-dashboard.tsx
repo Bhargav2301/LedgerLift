@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { parseTimestamp } from "../time";
 
 type Role="admin"|"operator"|"reviewer"|"manager";
 type Status="invited"|"active"|"suspended";
@@ -22,7 +23,8 @@ const roleLabels:Record<Role,string>={admin:"Admin",manager:"Manager",reviewer:"
 function initials(name:string){return name.split(/\s+/).filter(Boolean).slice(0,2).map(part=>part[0]).join("").toUpperCase()||"CA";}
 function relativeDate(value:string|null){
   if(!value)return "Never";
-  const date=new Date(value),delta=Date.now()-date.getTime(),days=Math.floor(delta/86400000);
+  const date=parseTimestamp(value);if(!date)return value;
+  const delta=Date.now()-date.getTime(),days=Math.floor(delta/86400000);
   if(days===0)return "Today"; if(days===1)return "Yesterday"; if(days<30)return `${days} days ago`;
   return date.toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"});
 }
@@ -113,14 +115,14 @@ export default function AdminDashboard({currentUser}:{currentUser:{id:string;nam
   return <div className="admin-shell">
     <aside className="sidebar admin-sidebar">
       <div className="brand"><span className="brand-mark">LL</span><span>LedgerLift</span></div>
-      <nav aria-label="Admin navigation"><Link className="nav-item" href="/">← &nbsp; Workspace</Link><Link className="nav-item active" href="/admin">User directory</Link><Link className="nav-item" href="/admin/operations">Operations</Link><Link className="nav-item" href="/admin/operations#audit">Audit log</Link><Link className="nav-item" href="/settings">Workspace settings</Link></nav>
+      <nav aria-label="Admin navigation"><Link data-guide-nav="workspace" className="nav-item" href="/">← &nbsp; Workspace</Link><Link data-guide-nav="admin" className="nav-item active" href="/admin">User directory</Link><Link data-guide-nav="operations" className="nav-item" href="/admin/operations">Operations</Link><Link className="nav-item" href="/admin/operations#audit">Audit log</Link><Link data-guide-nav="settings" className="nav-item" href="/settings">Workspace settings</Link></nav>
       <div className="sidebar-note"><div><strong>Invite-only access</strong><span>Only approved email addresses can activate a LedgerLift account.</span></div></div>
       <div className="admin-identity"><span className="avatar">{initials(signedInName)}</span><span><strong>{signedInName}</strong><small>LedgerLift administrator</small></span></div>
     </aside>
     <main className="main admin-main">
       <header className="topbar"><div className="topbar-left"><div className="crumb">Administration / <strong>Users &amp; CAs</strong></div><nav className="dashboard-switch" aria-label="Switch dashboard"><Link href="/">Excel converter</Link><Link className="active" href="/admin">Admin users</Link><Link href="/admin/operations">Operations</Link><Link href="/settings">Settings</Link></nav></div><div className="top-actions"><span className="user-email">{currentUser.email}</span><span className="avatar light">{initials(signedInName)}</span></div></header>
       <section className="content admin-content">
-        <div className="page-heading admin-heading"><div><p className="eyebrow">ACCESS CONTROL</p><h1>Users &amp; chartered accountants</h1><p>Invite people, assign responsibilities, and control access across CA workspaces.</p></div><button className="primary" onClick={()=>{setInviteOpen(true);setInvitationUrl("");setError("")}}>+ Invite user</button></div>
+        <div data-guide-target="admin-heading" className="page-heading admin-heading"><div><p className="eyebrow">ACCESS CONTROL</p><h1>Users &amp; chartered accountants</h1><p>Invite people, assign responsibilities, and control access across CA workspaces.</p></div><button className="primary" onClick={()=>{setInviteOpen(true);setInvitationUrl("");setError("")}}>+ Invite user</button></div>
         <div className="admin-metrics">
           <article className="card"><span>Total users</span><strong>{users.length}</strong><small>Across all CA workspaces</small></article>
           <article className="card"><span>Active</span><strong>{active}</strong><small>Can use LedgerLift</small></article>
@@ -128,7 +130,7 @@ export default function AdminDashboard({currentUser}:{currentUser:{id:string;nam
           <article className="card"><span>CA firms</span><strong>{firms}</strong><small>Isolated workspaces</small></article>
         </div>
         {error?<div className="admin-alert" role="alert">{error}<button onClick={()=>setError("")} aria-label="Dismiss">×</button></div>:null}
-        <section className="table-card card admin-directory">
+        <section data-guide-target="admin-directory" className="table-card card admin-directory">
           <div className="table-tools admin-tools"><label className="search"><span aria-hidden="true">⌕</span><input aria-label="Search users" placeholder="Search name, email, CA firm" value={query} onChange={event=>setQuery(event.target.value)}/></label><select aria-label="Filter status" value={status} onChange={event=>setStatus(event.target.value)}><option value="all">All statuses</option><option value="active">Active</option><option value="invited">Invited</option><option value="suspended">Suspended</option></select><select aria-label="Filter role" value={role} onChange={event=>setRole(event.target.value)}><option value="all">All roles</option>{roles.map(item=><option value={item} key={item}>{roleLabels[item]}</option>)}</select><div className="spacer"/><span className="directory-count">{filtered.length} records</span></div>
           <div className="table-scroll"><table className="admin-table"><thead><tr><th>User / CA</th><th>Firm workspace</th><th>Role</th><th>Status</th><th>Last active</th><th>Actions</th></tr></thead><tbody>
             {loading?<tr><td colSpan={6}><div className="directory-empty">Loading secure directory…</div></td></tr>:filtered.length?filtered.map(user=><tr key={user.id}><td><div className="person-cell"><span className="person-avatar">{initials(user.name)}</span><span><strong>{user.name}</strong><small>{user.email} · {user.designation}</small>{user.phone?<small>{user.phone}</small>:null}</span></div></td><td><strong className="firm-name">{user.workspaceName}</strong><small className="workspace-id">Profile updated {relativeDate(user.updatedAt)}</small><button className="workspace-settings-link" onClick={()=>openWorkspaceSettings(user.workspaceId)}>Edit company</button></td><td><select className="role-select" aria-label={`Role for ${user.name}`} value={user.role} disabled={user.id===currentUser.id} onChange={event=>void updateUser(user.id,{role:event.target.value as Role})}>{roles.map(item=><option value={item} key={item}>{roleLabels[item]}</option>)}</select></td><td><span className={`status ${user.status}`}>{user.status}</span></td><td>{relativeDate(user.lastActiveAt||user.acceptedAt||user.invitedAt)}</td><td><div className="row-actions"><button onClick={()=>openUserSettings(user)}>Edit settings</button>{user.status==="invited"?<button onClick={()=>renewInvite(user)}>Copy invite</button>:user.id!==currentUser.id?<button onClick={()=>void updateUser(user.id,{status:user.status==="suspended"?"active":"suspended"})}>{user.status==="suspended"?"Restore":"Suspend"}</button>:<span className="self-label">You</span>}</div></td></tr>):<tr><td colSpan={6}><div className="directory-empty"><strong>No matching users</strong><span>Try changing the search or filters.</span></div></td></tr>}

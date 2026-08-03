@@ -16,6 +16,8 @@ test("OCR API is authenticated, bounded, rate-limited, and retention-free",()=>{
   assert.match(route,/retention:\s*"none"/);
   assert.match(route,/PADDLEOCR_BASE_URL/);
   assert.match(route,/PADDLEOCR_AUTH_TOKEN/);
+  assert.match(route,/config\.baseUrl && config\.token/);
+  assert.match(route,/authorization:\s*`Bearer \$\{config\.token\}`/);
   assert.match(route,/useDocOrientationClassify:\s*true/);
   assert.match(route,/useDocUnwarping:\s*true/);
   assert.match(route,/useTableRecognition:\s*true/);
@@ -31,6 +33,7 @@ test("browser OCR is the explicit fallback and reports progress",()=>{
   assert.match(browser,/rotateAuto:\s*true/);
   assert.match(browser,/blocks:\s*true/);
   assert.match(browser,/worker\.terminate/);
+  assert.match(browser,/Tesseract\.PSM\.SINGLE_COLUMN/);
 });
 
 test("both extraction workspaces invoke OCR only for scan-only pages",()=>{
@@ -41,6 +44,13 @@ test("both extraction workspaces invoke OCR only for scan-only pages",()=>{
   assert.match(general,/options\.ocrPage\(page,pageNo\)/);
   assert.match(general,/OCR text requires verification/);
   assert.match(workspace,/createOcrSession/);
+  assert.match(workspace,/documentType:"bank-statement"/);
   assert.match(pdfTools,/createOcrSession/);
   assert.match(pdfTools,/ocrPage:async\(page,pageNumber\)/);
+});
+
+test("conversion failures distinguish OCR from unsupported native layouts",()=>{
+  assert.match(workspace,/OCR did not form transaction rows/);
+  assert.match(workspace,/Transaction layout not recognized/);
+  assert.match(workspace,/The PDF text is machine-readable/);
 });

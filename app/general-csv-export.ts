@@ -17,9 +17,14 @@ export function buildGeneralTableCsv(table:GeneralPdfTable){
 
 export function buildGeneralTablesCsvArchive(documentName:string,tables:GeneralPdfTable[]){
   const files:Record<string,Uint8Array>={},used=new Set<string>();
-  tables.filter(table=>table.kind==="table").forEach((table,index)=>{
+  const exported=tables.filter(table=>table.kind==="table");
+  const invoiceRoles=new Set(exported.map(table=>table.invoiceRole).filter(Boolean));
+  const invoicePackage=["header","items","totals","notes"].every(role=>invoiceRoles.has(role as GeneralPdfTable["invoiceRole"]));
+  exported.forEach((table,index)=>{
     const page=table.sourcePages?.[0]||table.page||1;
-    const base=safeFileName(`${documentName}_page_${page}_table_${index+1}`);
+    const base=safeFileName(invoicePackage&&table.invoiceRole
+      ?`${documentName}_invoice_${table.invoiceRole}`
+      :`${documentName}_page_${page}_table_${index+1}`);
     let name=`${base}.csv`,suffix=2;
     while(used.has(name))name=`${base}_${suffix++}.csv`;
     used.add(name);files[name]=buildGeneralTableCsv(table);
