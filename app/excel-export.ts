@@ -31,7 +31,7 @@ const rowXml=(row:number,cells:string,height=16)=>`<row r="${row}" ht="${height}
 
 function parseDate(value:string){
   const clean=value.trim();
-  const numeric=clean.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
+  const numeric=clean.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/);
   if(numeric){const year=Number(numeric[3])+(numeric[3].length===2?2000:0);return new Date(Date.UTC(year,Number(numeric[2])-1,Number(numeric[1])));}
   const named=clean.match(/^(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})$/);
   if(named){const month=["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"].indexOf(named[2].toLowerCase());if(month>=0)return new Date(Date.UTC(Number(named[3]),month,Number(named[1])));}

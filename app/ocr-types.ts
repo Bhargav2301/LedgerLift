@@ -30,6 +30,31 @@ export type OcrPageProcessor = (
   pageNumber: number,
 ) => Promise<OcrPageResult>;
 
+export function normalizeOcrPageCoordinates(
+  result: OcrPageResult,
+  pageWidth: number,
+  pageHeight: number,
+): OcrPageResult {
+  const width = Math.max(1, Number(result.width) || pageWidth || 1);
+  const height = Math.max(1, Number(result.height) || pageHeight || 1);
+  const targetWidth = Math.max(1, Number(pageWidth) || width);
+  const targetHeight = Math.max(1, Number(pageHeight) || height);
+  const scaleX = targetWidth / width;
+  const scaleY = targetHeight / height;
+  return {
+    ...result,
+    width: targetWidth,
+    height: targetHeight,
+    chunks: result.chunks.map((item) => ({
+      ...item,
+      x: item.x * scaleX,
+      y: item.y * scaleY,
+      width: item.width * scaleX,
+      height: item.height * scaleY,
+    })),
+  };
+}
+
 type JsonRecord = Record<string, unknown>;
 
 const record = (value: unknown): JsonRecord =>
