@@ -33,13 +33,16 @@ test("browser OCR is the explicit fallback and reports progress",()=>{
   assert.match(browser,/rotateAuto:\s*true/);
   assert.match(browser,/blocks:\s*true/);
   assert.match(browser,/worker\.terminate/);
-  assert.match(browser,/Tesseract\.PSM\.SINGLE_COLUMN/);
+  assert.match(browser,/Tesseract\.PSM\.SPARSE_TEXT/);
+  assert.doesNotMatch(browser,/Tesseract\.PSM\.SINGLE_COLUMN/);
 });
 
 test("both extraction workspaces invoke OCR only for scan-only pages",()=>{
   assert.match(bank,/if\(chunks\.length<8\)/);
   assert.match(bank,/options\.ocrPage\(page,pageNo\)/);
   assert.match(bank,/OCR text should be verified/);
+  assert.match(bank,/rowOcrConfidence/);
+  assert.match(bank,/confidence:item\.confidence/);
   assert.match(general,/if\(!chunks\.length\)/);
   assert.match(general,/options\.ocrPage\(page,pageNo\)/);
   assert.match(general,/OCR text requires verification/);
