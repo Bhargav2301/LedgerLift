@@ -11,6 +11,7 @@ import {
 import { buildExcelWorkbook } from "../app/excel-export.ts";
 
 const chunk=(text,x,y,width=Math.max(18,text.length*6))=>({text,x,y,width});
+const ocrChunk=(text,x,y,width=Math.max(18,text.length*6),confidence=96)=>({text,x,y,width,confidence});
 const header=[
   chunk("Txn Date",50,700,48),
   chunk("Particulars",150,700,62),
@@ -177,6 +178,18 @@ assert.doesNotMatch(sbiHeaderlessTextLayer.rows[1].narration,/MALLESWARAM/,"Wrap
 assert.match(sbiHeaderlessTextLayer.rows[1].narration,/DEP TFR/);
 assert.doesNotMatch(sbiHeaderlessTextLayer.rows[2].narration,/123456/,"Cheque/reference values must not leak into narration");
 assert.equal(sbiHeaderlessTextLayer.rows[2].ref,"123456","The inferred reference column must remain exportable");
+
+const sbiSparseOcr=parseStatementPage([
+  ocrChunk("Post Date",40,700,48),ocrChunk("Value Date",105,700,54),ocrChunk("Description",185,700,66),
+  ocrChunk("Debit",385,700,34),ocrChunk("Credit",455,700,36),ocrChunk("Balance",522,700,44),
+  ocrChunk("24-08-2025",40,650,62),ocrChunk("24-08-2025",105,650,62),ocrChunk("DEP TFR",185,650,45,44),
+  ocrChunk("UPI/CR/123456789012/SBI",185,636,128),ocrChunk("1,10,000.00",455,650,62),ocrChunk("2,62,688.44",522,650,68),ocrChunk("CR",558,636,16),
+  ocrChunk("30-08-2025",40,610,62),ocrChunk("30-08-2025",105,610,62),ocrChunk("CAS CHQ XFER WD",185,610,96),
+  ocrChunk("584912",310,610,36),ocrChunk("1,25,000.00",385,610,62),ocrChunk("1,37,688.44",522,610,68),ocrChunk("CR",558,596,16),
+],1,595,"sbi-sparse-ocr");
+assert.equal(sbiSparseOcr.rows.length,2,"Sparse-position OCR must preserve every dated SBI transaction row");
+assert.deepEqual(sbiSparseOcr.rows.map(row=>[row.debit,row.credit,row.balance]),[[0,110000,262688.44],[125000,0,137688.44]]);
+assert.equal(sbiSparseOcr.rows.filter(row=>row.validation==="Review").length,0,"One weak narration token must not flag every value when row geometry and running balances agree");
 
 const iciciHeader=[
   chunk("Transaction",75,704,64),
