@@ -43,6 +43,41 @@
       "when": 1784814053447,
       "tag": "0005_square_infant_terrible",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1784874806967,
+      "tag": "0006_tense_grim_reaper",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1784875509304,
+      "tag": "0007_condemned_green_goblin",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1785139037912,
+      "tag": "0008_abandoned_cerise",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1785274101408,
+      "tag": "0009_strange_cobalt_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1785279450302,
+      "tag": "0010_first_doorman",
+      "breakpoints": true
     }
   ]
 }

@@ -66,7 +66,10 @@ export async function PATCH(request:Request){
   if(payload.scannedPages!==undefined)updates.scannedPages=Number(payload.scannedPages)||0;
   if(payload.status!==undefined&&allowedStatuses.has(String(payload.status)))updates.status=String(payload.status);
   if(payload.lifecycle!==undefined&&allowedLifecycles.has(String(payload.lifecycle)))updates.lifecycle=String(payload.lifecycle);
-  if(payload.rows!==undefined)updates.rowsJson=JSON.stringify(payload.rows);
+  if(payload.rows!==undefined){
+    if(!Array.isArray(payload.rows)||payload.rows.length>10_000)return Response.json({error:"A conversion may contain at most 10,000 transaction rows"},{status:400});
+    updates.rowsJson=JSON.stringify(payload.rows);
+  }
   if(payload.warnings!==undefined)updates.warningsJson=JSON.stringify(payload.warnings);
   if(payload.reviewed===true)updates.reviewedAt=sql`CURRENT_TIMESTAMP`;
   if(payload.exported===true)updates.exportedAt=sql`CURRENT_TIMESTAMP`;

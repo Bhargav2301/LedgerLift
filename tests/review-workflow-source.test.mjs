@@ -26,6 +26,15 @@ test("row review explains and filters flagged transactions",()=>{
   assert.match(workspace,/Source location: page/);
 });
 
+test("all flagged transactions can be accepted in one audited bulk action",()=>{
+  assert.match(workspace,/Review all/);
+  assert.match(workspace,/Accept & review all/);
+  assert.match(workspace,/reviewAction:"bulk_accept_flagged"/);
+  assert.match(workspace,/bulkReviewedCount:acceptedCount/);
+  assert.match(workspace,/acceptFlaggedRows/);
+  assert.match(workspace,/Original confidence scores and review reasons remain recorded/);
+});
+
 test("editable review credits flow into the Excel summary",()=>{
   assert.match(workspace,/Exported by/);
   assert.match(workspace,/Reviewed by/);

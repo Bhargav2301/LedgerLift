@@ -33,6 +33,14 @@ export const users = sqliteTable("users", {
   invitedAt: text("invited_at"),
   acceptedAt: text("accepted_at"),
   lastActiveAt: text("last_active_at"),
+  productGuideVersion: integer("product_guide_version").notNull().default(1),
+  productGuideStatus: text("product_guide_status", { enum: ["not_started", "active", "completed", "skipped"] }).notNull().default("not_started"),
+  productGuideRunMode: text("product_guide_run_mode", { enum: ["auto", "manual"] }).notNull().default("auto"),
+  productGuideVisitedTabsJson: text("product_guide_visited_tabs_json").notNull().default("[]"),
+  productGuideAutoStartedAt: text("product_guide_auto_started_at"),
+  productGuideStartedAt: text("product_guide_started_at"),
+  productGuideFinishedAt: text("product_guide_finished_at"),
+  productGuideReplayCount: integer("product_guide_replay_count").notNull().default(0),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [
@@ -93,14 +101,39 @@ export const pdfDocuments = sqliteTable("pdf_documents", {
   nativePages: integer("native_pages").notNull().default(0),
   scannedPages: integer("scanned_pages").notNull().default(0),
   status: text("status", { enum: ["Ready", "Needs review", "Failed"] }).notNull().default("Ready"),
+  cellConfidence: real("cell_confidence").notNull().default(0),
+  structureConfidence: real("structure_confidence").notNull().default(0),
+  sensitive: integer("sensitive", { mode: "boolean" }).notNull().default(false),
+  sensitiveKindsJson: text("sensitive_kinds_json").notNull().default("[]"),
+  sourceStored: integer("source_stored", { mode: "boolean" }).notNull().default(false),
+  sourceObjectKey: text("source_object_key").notNull().default(""),
+  sourceSize: integer("source_size").notNull().default(0),
   tablesJson: text("tables_json").notNull().default("[]"),
   warningsJson: text("warnings_json").notNull().default("[]"),
+  reviewedAt: text("reviewed_at"),
+  reviewedBy: text("reviewed_by").notNull().default(""),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [
   uniqueIndex("pdf_documents_workspace_fingerprint_unique").on(table.workspaceId, table.fingerprint),
   index("pdf_documents_workspace_updated_idx").on(table.workspaceId, table.updatedAt),
   index("pdf_documents_owner_idx").on(table.ownerUserId),
+]);
+
+export const pdfExportEvents = sqliteTable("pdf_export_events", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull().references(() => workspaces.id),
+  actorUserId: text("actor_user_id").notNull().references(() => users.id),
+  actorEmail: text("actor_email").notNull(),
+  documentId: text("document_id").notNull().references(() => pdfDocuments.id, { onDelete: "cascade" }),
+  fileName: text("file_name").notNull(),
+  format: text("format", { enum: ["pdf", "csv", "xlsx", "docx", "txt"] }).notNull(),
+  rowCount: integer("row_count").notNull().default(0),
+  status: text("status", { enum: ["completed", "failed"] }).notNull().default("completed"),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  index("pdf_export_events_workspace_idx").on(table.workspaceId, table.createdAt),
+  index("pdf_export_events_document_idx").on(table.documentId),
 ]);
 
 export const exportEvents = sqliteTable("export_events", {
@@ -127,7 +160,61 @@ export const rateLimitBuckets = sqliteTable("rate_limit_buckets", {
   index("rate_limit_expiry_idx").on(table.expiresAt),
 ]);
 
+export const supportTickets = sqliteTable("support_tickets", {
+  id: text("id").primaryKey(),
+  reference: text("reference").notNull(),
+  workspaceId: text("workspace_id").notNull().references(() => workspaces.id),
+  reporterUserId: text("reporter_user_id").notNull().references(() => users.id),
+  reporterEmail: text("reporter_email").notNull(),
+  sourceKind: text("source_kind", { enum: ["bank_conversion", "pdf_document"] }).notNull(),
+  sourceId: text("source_id").notNull(),
+  sourceFileName: text("source_file_name").notNull(),
+  sourceFingerprint: text("source_fingerprint").notNull(),
+  sourceObjectKey: text("source_object_key").notNull(),
+  diagnosticsObjectKey: text("diagnostics_object_key").notNull(),
+  sourceSize: integer("source_size").notNull().default(0),
+  failureStage: text("failure_stage").notNull(),
+  subject: text("subject").notNull(),
+  description: text("description").notNull().default(""),
+  status: text("status", { enum: ["open", "in_progress", "resolved"] }).notNull().default("open"),
+  priority: text("priority", { enum: ["normal", "high"] }).notNull().default("normal"),
+  diagnosticSummaryJson: text("diagnostic_summary_json").notNull().default("{}"),
+  developerNote: text("developer_note").notNull().default(""),
+  resolutionNote: text("resolution_note").notNull().default(""),
+  resolvedBy: text("resolved_by").notNull().default(""),
+  resolvedAt: text("resolved_at"),
+  sourceDeletedAt: text("source_deleted_at"),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  uniqueIndex("support_tickets_reference_unique").on(table.reference),
+  index("support_tickets_status_idx").on(table.status, table.updatedAt),
+  index("support_tickets_workspace_idx").on(table.workspaceId, table.createdAt),
+  index("support_tickets_reporter_idx").on(table.reporterUserId, table.createdAt),
+  index("support_tickets_source_idx").on(table.sourceKind, table.sourceId),
+]);
+
+export const notifications = sqliteTable("notifications", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull().references(() => workspaces.id),
+  recipientUserId: text("recipient_user_id").notNull().references(() => users.id),
+  recipientEmail: text("recipient_email").notNull(),
+  ticketId: text("ticket_id").references(() => supportTickets.id),
+  kind: text("kind", { enum: ["support_resolved"] }).notNull(),
+  title: text("title").notNull(),
+  message: text("message").notNull(),
+  actionUrl: text("action_url").notNull().default("/"),
+  readAt: text("read_at"),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  index("notifications_recipient_idx").on(table.recipientUserId, table.createdAt),
+  index("notifications_unread_idx").on(table.recipientUserId, table.readAt),
+  index("notifications_ticket_idx").on(table.ticketId),
+]);
+
 export type DirectoryUser = typeof users.$inferSelect;
 export type Workspace = typeof workspaces.$inferSelect;
 export type Conversion = typeof conversions.$inferSelect;
 export type PdfDocument = typeof pdfDocuments.$inferSelect;
+export type SupportTicket = typeof supportTickets.$inferSelect;
+export type Notification = typeof notifications.$inferSelect;
