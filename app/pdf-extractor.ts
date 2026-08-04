@@ -19,7 +19,7 @@ export type ExtractionResult = {
   warnings: string[];
 };
 type PdfChunk = { str: string; transform: number[]; width?: number; height?: number };
-export type StatementTextChunk = { text: string; x: number; y: number; width: number };
+export type StatementTextChunk = { text: string; x: number; y: number; width: number; confidence?: number };
 type Chunk = StatementTextChunk;
 type Line = { y: number; items: Chunk[]; text: string };
 type Header = {
@@ -211,6 +211,10 @@ function boundsFor(header:Header,pageWidth:number){
 }
 function columnText(items:Chunk[],range:[number,number,number]){return items.filter(i=>{const right=i.x+i.width;return i.x>=range[0]&&right>=range[1]&&right<range[2]+.5;}).sort((a,b)=>b.y-a.y||a.x-b.x).map(i=>i.text).join(" ");}
 function hasMoney(text:string){return /-?\s*\d[\d,]*\.\s*\d{1,2}(?:\s*(?:Cr|Dr)\.?)?/i.test(text);}
+function rowOcrConfidence(items:Chunk[]){
+  const scores=items.map(item=>item.confidence).filter((value):value is number=>Number.isFinite(value));
+  return scores.length?Math.round(median(scores)):null;
+}
 function monetaryValues(text:string){return [...text.replace(/(\d[\d,]*\.)\s+(\d{2})/g,"$1$2").matchAll(MONEY_RE)].map(m=>Number(m[0].replace(/,/g,""))).filter(Number.isFinite);}
 function spatialMoney(items:Chunk[],minX:number,maxX:number){
   const candidates=items.filter(item=>item.x>=minX&&item.x<maxX);
@@ -662,7 +666,8 @@ export function parseStatementPage(chunks:StatementTextChunk[],pageNo:number,pag
     const refUpper=leadingBalanceLayout?(header.debitX||pageWidth*.7)-5
       :refColumns.length?Math.min(...refColumns)-3:pageWidth+10;
     const ref=refX!==undefined?extractColumnRef(clean(items.filter(i=>i.x+i.width/2>=refX-25&&i.x+i.width/2<refUpper).map(i=>i.text).join(" "))):extractRef(narration);
-    let confidence=55+(usedGeometry?22:5)+(narration.length>4?8:0)+(date?7:0)+(balance!==0?6:0);const issues:string[]=[];if(!usedGeometry)issues.push("Column geometry fallback used");if(!narration)issues.push("Narration not detected");if(!debit&&!credit)issues.push("Transaction amount not isolated");if(debit&&credit)issues.push("Both debit and credit contain values");confidence=Math.min(99,confidence);
+    const ocrConfidence=rowOcrConfidence(items);
+    let confidence=55+(usedGeometry?22:5)+(narration.length>4?8:0)+(date?7:0)+(balance!==0?6:0);const issues:string[]=[];if(!usedGeometry)issues.push("Column geometry fallback used");if(!narration)issues.push("Narration not detected");if(!debit&&!credit)issues.push("Transaction amount not isolated");if(debit&&credit)issues.push("Both debit and credit contain values");confidence=Math.min(99,confidence);if(ocrConfidence!==null){confidence=Math.min(confidence,Math.max(55,ocrConfidence));if(confidence<85)issues.push("OCR text should be verified");}
     rows.push({id:`${fileKey}-${pageNo}-${index}`,page:pageNo,date,valueDate,narration,ref,debit,credit,balance,confidence,validation:issues.length||confidence<85?"Review":"Valid",issue:issues.join("; "),source,accountBoundary});
   }
   const combinedRows=[...continuationRows,...rows];
@@ -692,16 +697,16 @@ export async function extractBankStatement(fileName:string,data:Uint8Array,passw
   try{
     for(let pageNo=1;pageNo<=pdf.numPages;pageNo++){
       const page=await pdf.getPage(pageNo),viewport=page.getViewport({scale:1}),content=await page.getTextContent();
-      let chunks=(content.items as PdfChunk[]).filter(i=>i.str?.trim()).map(i=>({text:clean(i.str),x:i.transform[4],y:i.transform[5],width:i.width||0}));
-      let pageWidth=viewport.width,ocrConfidence=0;
+      let chunks:StatementTextChunk[]=(content.items as PdfChunk[]).filter(i=>i.str?.trim()).map(i=>({text:clean(i.str),x:i.transform[4],y:i.transform[5],width:i.width||0}));
+      let pageWidth=viewport.width;
       if(chunks.length<8){
         scannedPages++;
         if(!options.ocrPage){warnings.push(`Page ${pageNo}: scan-only page requires OCR`);continue;}
         try{
           const ocr=await options.ocrPage(page,pageNo);
           const normalizedOcr=normalizeOcrPageCoordinates(ocr,viewport.width,viewport.height);
-          chunks=normalizedOcr.chunks.map(item=>({text:clean(item.text),x:item.x,y:item.y,width:item.width}));
-          pageWidth=normalizedOcr.width;ocrConfidence=ocr.confidence;ocrPages++;ocrEngine=ocr.engine;
+          chunks=normalizedOcr.chunks.map(item=>({text:clean(item.text),x:item.x,y:item.y,width:item.width,confidence:item.confidence}));
+          pageWidth=normalizedOcr.width;ocrPages++;ocrEngine=ocr.engine;
           warnings.push(`Page ${pageNo}: OCR processed by ${ocr.engine} at ${Math.round(ocr.confidence)}% text confidence`);
           warnings.push(...ocr.warnings.map(value=>`Page ${pageNo}: ${value}`));
           if(chunks.length<8){warnings.push(`Page ${pageNo}: OCR did not recover enough text for transaction mapping`);continue;}
@@ -723,13 +728,6 @@ export async function extractBankStatement(fileName:string,data:Uint8Array,passw
         const continuation=pageLeadingBalance(chunks,parsed.header);
         if(continuation!==null)pageContinuations.set(pageNo,continuation);
         for(const row of parsed.rows)leadingRows.add(row);
-      }
-      if(ocrConfidence)for(const row of parsed.rows){
-        row.confidence=Math.min(row.confidence,Math.max(55,Math.round(ocrConfidence)));
-        if(row.confidence<85){
-          row.validation="Review";
-          row.issue=clean(`${row.issue||""}; OCR text should be verified`).replace(/^; /,"");
-        }
       }
       rows.push(...parsed.rows);if(parsed.warning)warnings.push(parsed.warning);
     }
