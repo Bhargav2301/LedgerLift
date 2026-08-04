@@ -37,6 +37,12 @@ test("anonymous PDF tools visitors return to the protected workbench after sign-
   assert.equal(response.headers.get("location"),"http://localhost/signin-with-chatgpt?return_to=%2Fpdf-tools");
 });
 
+test("anonymous mapping-rules visitors return to the protected workpaper tool after sign-in",async()=>{
+  const response=await worker.fetch(new Request("http://localhost/mapping-rules",{headers:{accept:"text/html"}}),env,ctx);
+  assert.equal(response.status,307);
+  assert.equal(response.headers.get("location"),"http://localhost/signin-with-chatgpt?return_to=%2Fmapping-rules");
+});
+
 test("anonymous developer visitors return to the privileged ticket console after sign-in",async()=>{
   const response=await worker.fetch(new Request("http://localhost/developer",{headers:{accept:"text/html"}}),env,ctx);
   assert.equal(response.status,307);

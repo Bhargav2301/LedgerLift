@@ -1,0 +1,28 @@
+import assert from "node:assert/strict";
+import {readFile,readdir,writeFile} from "node:fs/promises";
+import {basename,join,resolve} from "node:path";
+import {analyzeAuditMappings,buildAuditWorkbook,gstinValidationStatus,isValidGstin,parseAuditWorkbook,processAuditMappings,unresolvedMappings} from "../app/audit-workpapers.ts";
+
+const [folderArg,outputArg]=process.argv.slice(2);
+if(!folderArg)throw new Error("Usage: node scripts/test-audit-reference-files.mjs <reference-folder> [output.xlsx]");
+const folder=resolve(folderArg),names=(await readdir(folder)).filter(name=>/\.(?:xlsx|xls)$/i.test(name)),templateName=names.find(name=>/JUNE MEDAPATI GST WORKINGS\.xlsx$/i.test(name));
+if(!templateName)throw new Error("JUNE MEDAPATI GST WORKINGS.xlsx was not found in the reference folder");
+const rawNames=names.filter(name=>name!==templateName).sort((a,b)=>Number(/\ball\s+data\b/i.test(a))-Number(/\ball\s+data\b/i.test(b))||a.localeCompare(b,undefined,{numeric:true,sensitivity:"base"}));
+assert.equal(rawNames.length,13,"the authorized June reference pack must contain 13 raw workbooks");
+const templateBytes=new Uint8Array(await readFile(join(folder,templateName))),template=parseAuditWorkbook(templateBytes,templateName);
+const sources=[];for(const [index,name] of rawNames.entries())sources.push(parseAuditWorkbook(new Uint8Array(await readFile(join(folder,name))),name,index));
+const analysis=analyzeAuditMappings(template,sources),pending=unresolvedMappings(analysis.mappings);
+assert.equal(pending.length,0,`reference mappings require review: ${pending.map(item=>`${item.targetName}/${item.groupLabel}/${item.targetColumn}`).join(", ")}`);
+const processed=processAuditMappings(analysis),b2b=processed.targets.find(output=>output.target.kind==="b2b"),b2c=processed.targets.find(output=>output.target.kind==="b2c-hsn");
+assert.ok(b2b&&b2c,"the reference template must produce both B2B and B2C-HSN outputs");
+assert.equal(processed.excludedRows,0,"declared B2B rows must never be excluded only because a GSTIN is invalid");
+assert.ok(processed.reviewRows>0,"invalid declared-B2B reference rows must remain visible as review rows");
+assert.ok(processed.duplicateSummaries.every(item=>item.detailRows>=1&&item.sourceRows>=2),"each duplicate summary must represent a real consolidated group");
+const tractorGroup=analysis.groups.find(group=>group.kind==="tractor-sale"),tractorGstinColumn=tractorGroup?.headers.find(column=>/gst/i.test(column.name)),tractorGstinValues=(tractorGroup?.occurrences||[]).flatMap(item=>item.rows.map(row=>tractorGstinColumn?String(row.cells[tractorGstinColumn.index]??"").trim().toUpperCase():"")),validTractorRows=tractorGstinValues.filter(isValidGstin),validTractorGstins=new Set(validTractorRows),tractorStatusCounts=tractorGstinValues.reduce((counts,value)=>{const status=gstinValidationStatus(value);counts[status]=(counts[status]||0)+1;return counts;},{});
+assert.equal(validTractorRows.length,7,"the June tractor workbook must classify its seven checksum-valid GSTIN rows as B2B");
+assert.equal(validTractorGstins.size,6,"the seven valid tractor rows must contain six distinct GSTINs");
+const built=buildAuditWorkbook(templateBytes,analysis);
+assert.equal(built.processed.reviewRows,processed.reviewRows);
+if(outputArg)await writeFile(resolve(outputArg),built.bytes);
+const duplicateReviewGroups=processed.duplicateSummaries.filter(item=>item.status!=="OK").length;
+console.log(JSON.stringify({status:"passed",template:basename(templateName),rawFiles:rawNames.length,b2bRows:b2b.rows.length,b2cRows:b2c.rows.length,reviewRows:processed.reviewRows,duplicateGroups:processed.duplicateSummaries.length,duplicateReviewGroups,supportSheets:processed.supportSheetCount,validTractorRows:validTractorRows.length,distinctValidTractorGstins:validTractorGstins.size,tractorStatusCounts,output:outputArg?resolve(outputArg):null}));

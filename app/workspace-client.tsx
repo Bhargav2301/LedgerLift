@@ -318,7 +318,7 @@ export default function WorkspaceApp({currentUser}:{currentUser:WorkspaceUser}){
         <button data-guide-nav="statements" className="nav-item" onClick={()=>{setSection("workspace");window.setTimeout(()=>document.getElementById("statements")?.scrollIntoView({behavior:"smooth"}),0);announceProductGuideTab("statements")}}><Icon name="file"/>Statements <span className="nav-count">{activeJobs.length}</span></button>
         <button data-guide-nav="exports" className={`nav-item ${section==="exports"?"active":""}`} onClick={()=>{setSection("exports");announceProductGuideTab("exports")}}><Icon name="export"/>Exports <span className="nav-count">{exports.length}</span></button>
         <Link data-guide-nav="pdf-extract" className="nav-item" href="/pdf-tools"><Icon name="file"/>PDF tools</Link>
-        <button data-guide-nav="mapping-rules" className="nav-item" onClick={()=>{flash("Mapping templates arrive in Phase 2");announceProductGuideTab("mapping-rules")}}><Icon name="shield"/>Mapping rules</button>
+        <Link data-guide-nav="mapping-rules" className="nav-item" href="/mapping-rules"><Icon name="shield"/>Mapping rules</Link>
         {currentUser.role==="admin"?<button data-guide-nav="admin" className="nav-item" onClick={()=>{window.location.href="/admin"}}><Icon name="users"/>Admin</button>:null}
         {currentUser.developerMode?<Link data-guide-nav="developer" className="nav-item developer-nav" href="/developer"><Icon name="alert"/>Developer tickets</Link>:null}
         <Link data-guide-nav="settings" className="nav-item" href="/settings"><Icon name="settings"/>Settings</Link>

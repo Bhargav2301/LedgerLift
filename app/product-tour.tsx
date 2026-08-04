@@ -60,7 +60,9 @@ const STEPS:Record<ProductGuideTab,GuideStep[]>={
     {title:"Keep sensitive work deliberate",body:"LedgerLift labels sensitive detections, avoids silent exports, and records completed actions in workspace history.",target:'[data-guide-target="pdf-library"]'},
   ],
   "mapping-rules":[
-    {title:"Mapping rules",body:"This planned workspace will let your firm reuse column and narration mappings for recurring statement formats.",target:'[data-guide-nav="mapping-rules"]',tip:"The current release shows a roadmap notice; it does not save rules yet."},
+    {title:"Start from the final template",body:"Upload the empty workbook that defines the required worksheet names, column order, and formatting.",target:'[data-guide-target="mapping-template"]',tip:"The template is the source of truth for the organized output."},
+    {title:"Bulk process raw workbooks",body:"Add branch files together, review their deterministic order, and map equivalent column structures once.",target:'[data-guide-target="mapping-workspace"]'},
+    {title:"Review formulas and exceptions",body:"Confirm flagged headers and choose the visible formula controls. Invalid declared-B2B GSTIN rows remain in B2B with a separate review record.",target:'[data-guide-target="mapping-workspace"]',tip:"Duplicate rate groups stay separate; their combined total is non-posting on Duplicate Summary."},
   ],
   settings:[
     {title:"Personal profile",body:"Update your name, designation, and phone. Your authenticated email and workspace role remain controlled by account access.",target:'[data-guide-target="profile-settings"]'},
@@ -86,6 +88,7 @@ const STEPS:Record<ProductGuideTab,GuideStep[]>={
 
 function tabForPath(pathname:string):ProductGuideTab{
   if(pathname.startsWith("/pdf-tools"))return "pdf-extract";
+  if(pathname.startsWith("/mapping-rules"))return "mapping-rules";
   if(pathname.startsWith("/settings"))return "settings";
   if(pathname.startsWith("/help"))return "product-guide";
   if(pathname.startsWith("/admin/operations"))return "operations";

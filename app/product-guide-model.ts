@@ -1,4 +1,4 @@
-export const PRODUCT_GUIDE_VERSION = 1;
+export const PRODUCT_GUIDE_VERSION = 2;
 
 export const CORE_PRODUCT_GUIDE_TABS = [
   "workspace",

@@ -38,7 +38,20 @@ const workflows=[
     outcome:"The selected output preserves the document’s structure and records the export actor and timestamp.",
   },
   {
-    id:"review",number:"04",title:"Review without hiding uncertainty",summary:"Low-confidence financial values never pass silently.",
+    id:"mapping",number:"04",title:"Prepare audit workpapers from Excel",summary:"Map inconsistent branch exports into a clean template with visible formulas and lineage.",
+    steps:[
+      "Open Mapping rules and upload the empty Excel template that defines the final worksheet names and columns.",
+      "Bulk upload branch workbooks, review the processing order, and move files when the required sequence differs.",
+      "Confirm suggested header mappings. Resolve every flagged template field or mark it as an intentional blank.",
+      "Choose the visible Excel controls for GST calculations, GSTIN checksum validation, master lookups, classification, duplicate checks, and source-output variance.",
+      "For GST workbooks, verify B2B/B2C classification. Invalid GSTIN rows already declared as B2B remain in B2B and appear on Data Review.",
+      "Review duplicate groups: repeated invoice values are kept once, same-rate entries consolidate, different rates remain separate, and the combined net total stays non-posting on Duplicate Summary.",
+      "Download the organized workbook with filters, frozen headers, formula checks, VLOOKUP mapping evidence, reconciliation, and source order.",
+    ],
+    outcome:"A clean template-aligned workbook remains traceable to every input file and approved mapping.",
+  },
+  {
+    id:"review",number:"05",title:"Review without hiding uncertainty",summary:"Low-confidence financial values never pass silently.",
     steps:[
       "Filter flagged rows or sections and use the source-page location to find the original value.",
       "Edit a row when a value is wrong. Use Review all only when the displayed values have already been checked.",
@@ -48,7 +61,7 @@ const workflows=[
     outcome:"The export is backed by a visible review decision and retained audit evidence.",
   },
   {
-    id:"history",number:"05",title:"Manage history and retention",summary:"Saved conversions and exports remain workspace-scoped.",
+    id:"history",number:"06",title:"Manage history and retention",summary:"Saved conversions and exports remain workspace-scoped.",
     steps:[
       "Use Statements to search active and archived conversions by file, bank, or status.",
       "Archive completed work to remove it from the active queue without deleting it.",
@@ -58,7 +71,7 @@ const workflows=[
     outcome:"The workspace stays searchable and recoverable without retaining unnecessary records forever.",
   },
   {
-    id:"admin",number:"06",title:"Administer users and operations",summary:"Administrator tools control access, company identity, recovery, and audit evidence.",
+    id:"admin",number:"07",title:"Administer users and operations",summary:"Administrator tools control access, company identity, recovery, and audit evidence.",
     steps:[
       "Invite each person by email, choose the correct firm workspace, and assign the least-powerful suitable role.",
       "Use Admin users to update roles, renew invitations, suspend access, or edit firm records.",
@@ -87,6 +100,7 @@ export default async function HelpPage(){
       <nav aria-label="Help navigation">
         <Link data-guide-nav="workspace" className="nav-item" href="/">Workspace</Link>
         <Link data-guide-nav="pdf-extract" className="nav-item" href="/pdf-tools">PDF Tools</Link>
+        <Link data-guide-nav="mapping-rules" className="nav-item" href="/mapping-rules">Mapping rules</Link>
         <Link data-guide-nav="settings" className="nav-item" href="/settings">Settings</Link>
         {member.role==="admin"?<Link data-guide-nav="operations" className="nav-item" href="/admin/operations">Operations</Link>:null}
         <Link data-guide-nav="product-guide" className="nav-item active" href="/help">Product guide</Link>
@@ -97,7 +111,7 @@ export default async function HelpPage(){
     <main className="main settings-main">
       <header className="topbar"><div className="crumb">LedgerLift / <strong>Product guide</strong></div><div className="top-actions"><Link className="secondary compact" href="/">Return to workspace</Link></div></header>
       <section className="content help-content">
-        <div data-guide-target="guide-heading" className="page-heading help-heading"><div><p className="eyebrow">PRODUCT GUIDE</p><h1>From PDF upload to reviewed output</h1><p>A practical operating guide for bank statements, general PDFs, OCR, review, exports, access, and recovery.</p></div><span className="guide-version">Guide version 1 · Account-aware</span></div>
+        <div data-guide-target="guide-heading" className="page-heading help-heading"><div><p className="eyebrow">PRODUCT GUIDE</p><h1>From PDF upload to reviewed output</h1><p>A practical operating guide for bank statements, general PDFs, Excel workpapers, OCR, review, exports, access, and recovery.</p></div><span className="guide-version">Guide version 2 · Account-aware</span></div>
 
         <ProductGuideReplay/>
 
