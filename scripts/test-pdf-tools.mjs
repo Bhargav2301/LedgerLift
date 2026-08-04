@@ -443,8 +443,16 @@ assert.equal(scannedBank.rows.length,1,"OCR text geometry must enter the bank tr
 assert.equal(scannedBank.rows[0].date,"01/04/2025");
 assert.equal(scannedBank.rows[0].debit,100);
 assert.equal(scannedBank.rows[0].balance,900);
-assert.equal(scannedBank.rows[0].validation,"Review","OCR rows remain reviewable below the confidence threshold");
+assert.equal(scannedBank.rows[0].validation,"Valid","A low page-wide average must not flag a transaction whose own OCR evidence is strong");
 assert.match(scannedBank.warnings.join(" "),/OCR processed by Tesseract\.js/);
+
+const lowRowOcr=async(_page,page)=>({
+  page,width:600,height:800,confidence:94,engine:"Tesseract.js",
+  chunks:ocrChunks.map(value=>({...value,confidence:68})),tableHtml:[],warnings:["Synthetic low-row OCR regression"],
+});
+const lowRowBank=await extractBankStatement("synthetic-low-row-scan.pdf",scannedBytes.slice(),undefined,{ocrPage:lowRowOcr});
+assert.equal(lowRowBank.rows[0].validation,"Review","Weak row-level OCR evidence must remain review-gated even when the page average is high");
+assert.match(lowRowBank.rows[0].issue||"",/OCR text should be verified/);
 
 const centeredScaledOcr=async(_page,page)=>({
   page,width:1800,height:2400,confidence:91,engine:"Tesseract.js",
