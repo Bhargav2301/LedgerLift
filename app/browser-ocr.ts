@@ -180,7 +180,7 @@ async function createTesseractSession(
   await worker.setParameters({
     tessedit_pageseg_mode:
       options.documentType === "bank-statement"
-        ? Tesseract.PSM.SINGLE_COLUMN
+        ? Tesseract.PSM.SPARSE_TEXT
         : Tesseract.PSM.AUTO,
     preserve_interword_spaces: "1",
     user_defined_dpi: "216",
